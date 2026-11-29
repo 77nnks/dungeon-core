@@ -1,0 +1,28 @@
+import { defineConfig } from '@playwright/test';
+
+const local = 'http://127.0.0.1:4173/dungeon-core/';
+const deployed = process.env.DUNGEON_PREVIEW_URL;
+
+export default defineConfig({
+  testDir: './tests',
+  testMatch: '**/*.e2e.ts',
+  workers: 1,
+  timeout: 100_000,
+  expect: { timeout: 7000 },
+  reporter: 'list',
+  use: {
+    baseURL: deployed ?? local,
+    browserName: 'chromium',
+    viewport: { width: 1440, height: 900 },
+    launchOptions: {
+      args: process.env.DUNGEON_HARDWARE === '1' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    },
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+  },
+  webServer: deployed ? undefined : {
+    command: 'npm run preview -- --host 127.0.0.1 --strictPort',
+    url: local,
+    reuseExistingServer: !process.env.CI,
+  },
+});
