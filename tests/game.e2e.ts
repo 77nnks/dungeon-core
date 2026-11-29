@@ -2,10 +2,19 @@ import { expect, test } from '@playwright/test';
 import type { Page, TestInfo } from '@playwright/test';
 import { Vector3 } from 'three';
 import { BUILDINGS, RULES } from '../src/config';
-import { STORAGE_KEYS } from '../src/game/storage';
+import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../src/game/storage';
 import { startingCamera } from '../src/render/camera';
 import { CORE_POINT, FIRST_GOLD, cellAt, pointAt } from '../src/world/map';
 import { finalCheckpoint } from './support/campaign';
+
+test.beforeEach(async ({ page }) => {
+  if (process.env.CI && !process.env.DUNGEON_PREVIEW_URL) {
+    // The GitHub-hosted browser draws with SwiftShader. Exercise gameplay without postprocessing.
+    await page.addInitScript(({ key, settings }) => {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify({ version: 1, data: settings }));
+    }, { key: STORAGE_KEYS.settings, settings: { ...DEFAULT_SETTINGS, quality: 'low' } });
+  }
+});
 
 const gameTitle = (page: Page) => page.getByRole('heading', { name: /DUNGEON\s*CORE/ });
 const newGame = (page: Page) => page.getByRole('button', { name: /ニューゲーム/ });
