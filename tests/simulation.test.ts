@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUILDINGS, MONSTERS, RULES, SPELLS, WAVES, buildingUpgradeCost } from '../src/config';
 import { FixedClock } from '../src/game/clock';
-import { Simulation, newCheckpoint, outcomeScore } from '../src/game/simulation';
+import { Simulation, newCheckpoint, outcomeScore, unitCell } from '../src/game/simulation';
 import { Saves, STORAGE_KEYS, isCheckpoint } from '../src/game/storage';
 import { CORE_CELL, FIRST_GOLD, GATE_CELL, cellAt, distanceField, generateMap, isOpen, pointAt, visibleThrough } from '../src/world/map';
 import { STEP, tick, defendCampaignWave, newCampaign, prepareCampaignWave } from './support/campaign';
@@ -122,6 +122,16 @@ describe('combat and campaign', () => {
     expect(sim.state.coreHp).toBe(0);
     expect(sim.takeEvents()).toContainEqual({ type: 'result', victory: false });
     expect(sim.startWave().ok).toBe(false);
+  });
+
+  it('routes an entire late-game squad at once without crossing rock tiles', () => {
+    const sim = new Simulation(newCheckpoint(91));
+    sim.state.wave = 7;
+    sim.startWave();
+    tick(sim, 19);
+    expect(sim.enemies).toHaveLength(WAVES[7].roster.length);
+    expect(sim.enemies.every(enemy => isOpen(sim.state.map[unitCell(enemy)]))).toBe(true);
+    expect(sim.phase).toBe('defense');
   });
 
   it('clears all ten waves with a mixed defense, including the final hero', () => {

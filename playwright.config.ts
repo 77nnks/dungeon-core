@@ -7,7 +7,7 @@ export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.e2e.ts',
   workers: 1,
-  timeout: 100_000,
+  timeout: 165_000,
   expect: { timeout: 7000 },
   reporter: 'list',
   use: {

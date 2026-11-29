@@ -418,7 +418,10 @@ document.addEventListener('visibilitychange', () => {
   cameraKeys.clear();
   clearHover();
   clock.advance(0, 1, true, () => {});
-  if (document.hidden) savePreparation();
+  if (document.hidden) {
+    savePreparation();
+    refresh();
+  }
 }, { signal });
 canvas.addEventListener('webglcontextlost', event => {
   event.preventDefault();

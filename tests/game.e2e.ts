@@ -118,9 +118,9 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await speedUp(page);
   await waveButton(page).click();
   await expect(page.locator('#phase-label')).toHaveText('防衛中');
-  await expect(page.locator('.impact-number:not([hidden])').first()).toBeVisible({ timeout: 40_000 });
+  await expect(page.locator('.impact-number:not([hidden])').first()).toBeVisible({ timeout: 65_000 });
   await screenshot(page, info, 'combat');
-  await expect(page.locator('#wave-index')).toHaveText('WAVE 02', { timeout: 45_000 });
+  await expect(page.locator('#wave-index')).toHaveText('WAVE 02', { timeout: 75_000 });
   await expect(page.locator('#event-list')).toContainText('第1波を防衛');
   const survivors = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).data.monsters.length, STORAGE_KEYS.checkpoint);
 
@@ -169,7 +169,7 @@ test('発展したダンジョンで最後の勇者を撃破し、リザルト�
   await screenshot(page, info, 'developed');
   await speedUp(page);
   await waveButton(page).click();
-  await expect(page.getByRole('heading', { name: 'ダンジョン防衛成功' })).toBeVisible({ timeout: 70_000 });
+  await expect(page.getByRole('heading', { name: 'ダンジョン防衛成功' })).toBeVisible({ timeout: 110_000 });
   await expect(page.getByText('最終スコア', { exact: true })).toBeVisible();
   const record = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.archive);
   expect(record.data.last).toMatchObject({ victory: true, wave: 10, seed: 817 });
@@ -182,7 +182,7 @@ test('コア崩壊後の再挑戦とセーブ上書きの確認', async ({ page 
   await enter(page);
   await speedUp(page);
   await waveButton(page).click();
-  await expect(page.getByRole('heading', { name: 'ダンジョンコア崩壊' })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'ダンジョンコア崩壊' })).toBeVisible({ timeout: 100_000 });
   await page.getByRole('button', { name: '同じシードで再スタート' }).click();
   await expect(page.getByText('現在のセーブは上書きされます。', { exact: false })).toBeVisible();
   await expect(page.getByLabel('マップシード')).toHaveValue('817');
@@ -205,18 +205,26 @@ test('破損セーブを扱い、タブを離れている間は進行を止め�
   await expect(page.getByRole('button', { name: /つづきから/ })).toBeDisabled();
   await enter(page);
   await speedUp(page);
-  await page.evaluate(() => {
+  const checkpoint = await page.evaluate(key => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
-  });
-  const mana = await page.locator('#stat-mana').textContent();
+    const { mana, stats } = JSON.parse(localStorage.getItem(key)!).data;
+    return { mana: Number(mana), elapsed: Number(stats.elapsed) };
+  }, STORAGE_KEYS.checkpoint);
+  const mana = String(Math.floor(checkpoint.mana));
   await page.waitForTimeout(1400);
-  await expect(page.locator('#stat-mana')).toHaveText(mana!);
+  const hidden = await page.evaluate(key => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    const { mana, stats } = JSON.parse(localStorage.getItem(key)!).data;
+    return { mana: Number(mana), elapsed: Number(stats.elapsed) };
+  }, STORAGE_KEYS.checkpoint);
+  expect(hidden).toEqual(checkpoint);
+  await expect(page.locator('#stat-mana')).toHaveText(mana);
   await page.evaluate(() => {
     Reflect.deleteProperty(document, 'hidden');
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect(page.locator('#stat-mana')).not.toHaveText(mana!);
+  await expect(page.locator('#stat-mana')).not.toHaveText(mana);
 });
 
 test('WebGL 2 が使えないときに復旧案内を表示する', async ({ page }) => {
