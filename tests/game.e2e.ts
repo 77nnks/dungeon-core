@@ -173,13 +173,14 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await expect.poll(() => label.getAttribute('style')).not.toBe(movedPosition);
   await page.keyboard.press('1');
   await expect(page.getByRole('button', { name: '採掘', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.mouse.click(720, 460, { button: 'right' });
+  const viewport = page.viewportSize()!;
+  await page.mouse.click(viewport.width / 2, viewport.height * 0.51, { button: 'right' });
   await expect(page.getByRole('button', { name: '採掘', exact: true })).toHaveAttribute('aria-pressed', 'false');
   const beforeRotation = await label.getAttribute('style');
   await page.keyboard.down('KeyQ');
   await expect.poll(() => label.getAttribute('style')).not.toBe(beforeRotation);
   await page.keyboard.up('KeyQ');
-  await page.mouse.move(720, 570);
+  await page.mouse.move(viewport.width / 2, viewport.height * 0.63);
   const beforeZoom = await label.getAttribute('style');
   await page.mouse.wheel(0, -280);
   await expect.poll(() => label.getAttribute('style')).not.toBe(beforeZoom);
