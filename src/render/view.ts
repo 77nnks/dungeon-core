@@ -4,12 +4,11 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { RULES, SPELLS } from '../config';
+import { BUILDINGS, RULES, SPELLS, isBuildingKind } from '../config';
 import type { BuildingKind, Tool } from '../config';
-import { isBuildingKind } from '../game/storage';
 import type { Quality } from '../game/storage';
 import type { Building, GameEvent, Simulation, Unit } from '../game/simulation';
-import { CORE_CELL, CORE_POINT, FIRST_GOLD, GATE_CELL, NEIGHBORS, SIZE, cellAt, distanceField, isOpen, pointAt } from '../world/map';
+import { CORE_CELL, CORE_POINT, FIRST_GOLD, GATE_CELL, SIZE, cellAt, inMap, isOpen, pointAt } from '../world/map';
 import { BOARD_EYE, BOARD_TARGET, startingCamera } from './camera';
 import { Effects } from './effects';
 import { ModelKit, buildingModel, torchModel, unitModel } from './models';
@@ -26,6 +25,7 @@ interface Figure extends UnitModel {
   yaw: number;
   direction: number;
   cell: number;
+  slow?: T.Mesh<T.RingGeometry, T.MeshBasicMaterial>;
 }
 
 interface Structure extends AnimatedModel {
@@ -36,6 +36,8 @@ interface Structure extends AnimatedModel {
 }
 
 const up = new T.Vector3(0, 1, 0);
+const panMin = new T.Vector3(-3, -8, -3);
+const panMax = new T.Vector3(SIZE + 2, 8, SIZE + 2);
 const glowReady = '#8cebba';
 const glowInvalid = '#ff788c';
 
@@ -102,6 +104,9 @@ export class DungeonView {
   private ghostKind: BuildingKind | null = null;
   private readonly structures = new Map<number, Structure>();
   private readonly figures = new Map<number, Figure>();
+  private readonly visibleFigures = new Set<number>();
+  private readonly slowGeometry = new T.RingGeometry(0.32, 0.364, 32);
+  private readonly slowMaterial = new T.MeshBasicMaterial({ color: '#9eecd5', transparent: true, opacity: 0.7, depthWrite: false });
   private readonly hpPlane = new T.PlaneGeometry(1, 1);
   private readonly hpBack = new T.MeshBasicMaterial({ color: '#120d17', depthWrite: false });
   private readonly hpAllied = new T.MeshBasicMaterial({ color: '#80ddb3', depthWrite: false });
@@ -145,6 +150,7 @@ export class DungeonView {
     this.controls.minPolarAngle = 0.32;
     this.controls.maxPolarAngle = 1.25;
     this.controls.screenSpacePanning = false;
+    this.controls.addEventListener('start', () => { this.focusing = false; });
     this.controls.update();
 
     this.composer = new EffectComposer(this.renderer);
@@ -201,8 +207,15 @@ export class DungeonView {
     this.resize();
   }
 
-  focus() {
-    this.focusTarget.set(CORE_POINT.x, 0, CORE_POINT.z);
+  get cameraCell() {
+    const x = Math.round(this.controls.target.x);
+    const z = Math.round(this.controls.target.z);
+    return inMap(x, z) ? cellAt(x, z) : null;
+  }
+
+  focus(cell = CORE_CELL) {
+    const { x, z } = pointAt(cell);
+    this.focusTarget.set(x, 0, z);
     this.focusing = true;
   }
 
@@ -280,6 +293,7 @@ export class DungeonView {
     this.hover.position.set(at.x, this.terrain.height(hover) + 0.047, at.z);
     const color = tool === 'inspect' ? '#d3beff' : permitted ? glowReady : glowInvalid;
     this.hover.material.color.set(color);
+    let radius = 0;
     if (isBuildingKind(tool)) {
       if (this.ghostKind !== tool) {
         this.ghost.clear();
@@ -296,12 +310,15 @@ export class DungeonView {
       this.previewMaterial.color.set(color);
       this.ghost.position.set(at.x, this.terrain.height(hover), at.z);
       this.ghost.visible = true;
+      const data = BUILDINGS[tool];
+      if ('reach' in data) radius = data.reach;
     }
-    if (tool === 'burst' || tool === 'regen') {
+    if (tool === 'burst' || tool === 'regen') radius = SPELLS[tool].reach;
+    if (radius > 0) {
       this.range.visible = true;
       this.range.material.color.set(color);
       this.range.position.set(at.x, 0.081, at.z);
-      this.range.scale.setScalar(SPELLS[tool].reach);
+      this.range.scale.setScalar(radius);
     }
   }
 
@@ -332,7 +349,7 @@ export class DungeonView {
         this.controls.target.add(this.scratch);
         this.camera.position.add(this.scratch);
       }
-      this.scratch.copy(this.controls.target).clamp(new T.Vector3(-3, -8, -3), new T.Vector3(SIZE + 2, 8, SIZE + 2))
+      this.scratch.copy(this.controls.target).clamp(panMin, panMax)
         .sub(this.controls.target);
       this.controls.target.add(this.scratch);
       this.camera.position.add(this.scratch);
@@ -355,8 +372,17 @@ export class DungeonView {
     this.syncBuildings(game, dt);
     this.syncUnits(game, camera, paused ? 0 : dt);
     this.effects.update(this.time, paused ? 0 : dt, camera, this.width, this.height);
+    this.renderFrame(dt);
+  }
+
+  capture() {
+    this.renderFrame(0);
+    return new Promise<Blob | null>(resolve => this.canvas.toBlob(resolve, 'image/png'));
+  }
+
+  private renderFrame(dt: number) {
     if (this.useBloom) this.composer.render(dt);
-    else this.renderer.render(this.scene, camera);
+    else this.renderer.render(this.scene, this.title ? this.titleCamera : this.camera);
   }
 
   placeLabel(node: HTMLElement, cell: number, height: number) {
@@ -368,11 +394,13 @@ export class DungeonView {
     if (!node.hidden) node.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
   }
 
-  placeLabels(labels: { core: HTMLElement; gate: HTMLElement; ore: HTMLElement }, guide: boolean) {
+  placeLabels(labels: { core: HTMLElement; gate: HTMLElement; ore: HTMLElement; placement: HTMLElement }, guide: number | null) {
     this.placeLabel(labels.core, CORE_CELL, 3.25);
     this.placeLabel(labels.gate, GATE_CELL, 2.58);
-    if (guide) this.placeLabel(labels.ore, FIRST_GOLD, this.terrain.height(FIRST_GOLD) + 0.72);
+    if (guide === FIRST_GOLD) this.placeLabel(labels.ore, FIRST_GOLD, this.terrain.height(FIRST_GOLD) + 0.72);
     else labels.ore.hidden = true;
+    if (guide !== null && guide !== FIRST_GOLD) this.placeLabel(labels.placement, guide, 0.79);
+    else labels.placement.hidden = true;
   }
 
   dispose() {
@@ -394,6 +422,8 @@ export class DungeonView {
     }
     this.route.dispose();
     this.hpPlane.dispose();
+    this.slowGeometry.dispose();
+    this.slowMaterial.dispose();
     for (const material of [this.hpBack, this.hpAllied, this.hpEnemy]) material.dispose();
     this.key.shadow.dispose();
     this.bloom.dispose();
@@ -485,19 +515,15 @@ export class DungeonView {
   }
 
   private routeFor(game: Simulation) {
-    const field = distanceField(game.state.map, CORE_CELL);
-    let at = GATE_CELL;
-    let count = 0;
-    while (field[at] > 1) {
-      const next = NEIGHBORS[at].find(index => field[index] === field[at] - 1);
-      if (next === undefined) break;
-      const from = pointAt(at);
-      const end = pointAt(next);
+    const cells = game.route;
+    const count = Math.max(0, cells.length - 2);
+    for (let index = 0; index < count; index += 1) {
+      const from = pointAt(cells[index]);
+      const end = pointAt(cells[index + 1]);
       this.transform.position.set(from.x * 0.31 + end.x * 0.69, 0.061, from.z * 0.31 + end.z * 0.69);
       this.transform.rotation.set(0, Math.atan2(from.x - end.x, from.z - end.z), 0);
       this.transform.updateMatrix();
-      this.route.setMatrixAt(count++, this.transform.matrix);
-      at = next;
+      this.route.setMatrixAt(index, this.transform.matrix);
     }
     this.route.count = count;
     this.route.instanceMatrix.needsUpdate = true;
@@ -525,9 +551,10 @@ export class DungeonView {
       if (!moving) continue;
       const progress = this.time + data.cell * 0.21;
       if (data.kind === 'spike') {
-        moving.position.y = data.cooldown > 2.18 ? 0.22 + Math.sin((2.5 - data.cooldown) * 7) * 0.13 : 0;
+        const interval = BUILDINGS.spike.interval;
+        moving.position.y = data.cooldown > interval - 0.32 ? 0.22 + Math.sin((interval - data.cooldown) * 7) * 0.13 : 0;
       } else if (data.kind === 'flame') {
-        moving.scale.y = data.cooldown > 2.48 ? 0.42 + Math.sin(progress * 23) * 0.17 : 0.18 + Math.sin(progress * 6) * 0.03;
+        moving.scale.y = data.cooldown > BUILDINGS.flame.interval - 0.52 ? 0.42 + Math.sin(progress * 23) * 0.17 : 0.18 + Math.sin(progress * 6) * 0.03;
       } else {
         moving.rotation.y = progress * (data.kind === 'turret' ? 0.86 : 0.61);
         moving.position.y = structure.baseHeight + Math.sin(progress * 1.91) * 0.075;
@@ -536,7 +563,8 @@ export class DungeonView {
   }
 
   private syncUnits(game: Simulation, camera: T.Camera, dt: number) {
-    const active = new Set<number>();
+    const active = this.visibleFigures;
+    active.clear();
     for (const team of [game.state.monsters, game.enemies] as const) {
       for (const data of team) {
         active.add(data.id);
@@ -557,6 +585,8 @@ export class DungeonView {
         figure.body.rotation.x = Math.sin((figure.strike / 0.24) * Math.PI) * 0.41;
         figure.step += dt * (moving ? 13 : 3);
         figure.body.position.y = data.kind === 'imp' ? 0.12 + Math.sin(figure.step) * 0.055 : moving ? Math.abs(Math.sin(figure.step)) * 0.045 : 0;
+        if (data.kind === 'slime') figure.body.scale.y = 0.93 + Math.sin(figure.step) * (moving ? 0.14 : 0.07);
+        if (figure.slow && data.team === 'enemy') figure.slow.visible = data.slow > 0;
         for (const [i, foot] of figure.feet.entries()) foot.rotation.x = Math.sin(figure.step + i * Math.PI) * (moving ? 0.40 : 0.055);
         figure.hp.quaternion.copy(camera.quaternion);
         figure.hp.visible = data.hp < data.maxHp || data.kind === 'hero';
@@ -584,7 +614,14 @@ export class DungeonView {
     fill.position.z = 0.004;
     hp.add(back, fill);
     model.object.add(hp);
-    const figure = { ...model, hp, fill, step: unit.id, strike: 0, yaw: 0, direction: 0, cell: unit.cell };
+    const figure: Figure = { ...model, hp, fill, step: unit.id, strike: 0, yaw: 0, direction: 0, cell: unit.cell };
+    if (unit.team === 'enemy') {
+      figure.slow = new T.Mesh(this.slowGeometry, this.slowMaterial);
+      figure.slow.rotation.x = -Math.PI / 2;
+      figure.slow.position.y = 0.022;
+      figure.slow.visible = false;
+      model.object.add(figure.slow);
+    }
     this.figures.set(unit.id, figure);
     this.scene.add(figure.object);
     return figure;

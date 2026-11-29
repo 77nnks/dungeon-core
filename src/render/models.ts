@@ -147,7 +147,7 @@ export function buildingModel(kit: ModelKit, kind: BuildingKind, level: number):
       }
     }
     moving = spikes;
-  } else {
+  } else if (kind === 'flame') {
     plate(0.46, 0.18, 0.11, base);
     plate(0.36, 0.07, 0.23, steel);
     plate(0.25, 0.035, 0.269, rune);
@@ -157,6 +157,29 @@ export function buildingModel(kit: ModelKit, kind: BuildingKind, level: number):
       grate.rotation.y = -a;
     }
     moving = kit.place(object, kit.octa, rune, 0, 0.39, 0, 0.10, 0.20, 0.10);
+  } else if (kind === 'training') {
+    kit.place(object, kit.stone, base, 0, 0.083, 0, 0.88, 0.14, 0.84);
+    kit.place(object, kit.column, metal, 0, 0.22, 0, 0.26, 0.18, 0.23);
+    const dummy = kit.material('#7c5645');
+    kit.place(object, kit.box, metal, 0, 0.38, 0, 0.08, 0.36, 0.08);
+    kit.place(object, kit.stone, dummy, 0, 0.49, 0, 0.34, 0.20, 0.19);
+    kit.place(object, kit.sphere, metal, 0, 0.672, 0, 0.106, 0.104, 0.105);
+    kit.place(object, kit.octa, rune, 0, 0.50, 0.113, 0.075, 0.112, 0.036);
+    for (const side of [-1, 1]) {
+      const blade = kit.place(object, kit.octa, steel, side * 0.239, 0.39, 0.10, 0.044, 0.214, 0.032);
+      blade.rotation.z = -side * 0.36;
+    }
+  } else {
+    plate(0.45, 0.16, 0.105, base);
+    plate(0.34, 0.08, 0.21, metal);
+    plate(0.27, 0.08, 0.28, kit.material('#24524f', 'metal', 0.6));
+    const ring = kit.place(object, kit.torus, rune, 0, 0.321, 0, 0.265, 0.265, 0.265);
+    ring.rotation.x = Math.PI / 2;
+    for (const side of [-1, 1]) {
+      const wing = kit.place(object, kit.octa, kit.material('#537e71', 'metal', 0.24), side * 0.266, 0.38, 0, 0.085, 0.17, 0.10);
+      wing.rotation.z = side * 0.27;
+    }
+    moving = kit.place(object, kit.octa, rune, 0, 0.61, 0, 0.102, 0.19, 0.102);
   }
 
   for (let i = 1; i < level; i += 1) {
@@ -173,6 +196,14 @@ export function unitModel(kit: ModelKit, unit: Unit): UnitModel {
   object.add(body);
   const type = unit.kind;
   const monster = unit.team === 'monster';
+  if (type === 'slime') {
+    const gel = kit.material(MONSTERS.slime.color, 'metal', 0.17);
+    const face = kit.material('#2e304e', 'cloth');
+    kit.place(body, kit.sphere, gel, 0, 0.206, 0, 0.331, 0.24, 0.302);
+    kit.place(body, kit.sphere, kit.material('#b1f7d7', 'metal', 0.32), -0.09, 0.344, 0.11, 0.102, 0.066, 0.103);
+    for (const x of [-0.106, 0.106]) kit.place(body, kit.sphere, face, x, 0.228, 0.267, 0.039, 0.048, 0.027);
+    return { object, body, feet: [], tall: 0.48 };
+  }
   const giant = type === 'golem' || type === 'hero' || (!monster && unit.elite);
   const size = giant ? (type === 'hero' ? 1.55 : 1.3) : type === 'goblin' || type === 'imp' ? 0.82 : 1;
   body.scale.setScalar(size);
