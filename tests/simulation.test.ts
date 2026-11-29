@@ -165,8 +165,8 @@ describe('checkpoints and fixed time', () => {
     tick(sim, 0.5);
     expect(saves.saveCheckpoint(sim.state)).toBe(true);
     expect(saves.checkpoint()).toEqual({ status: 'valid', data: sim.state });
-    expect(saves.saveSettings({ volume: 0.2, muted: true, quality: 'low', speed: 2 })).toBe(true);
-    expect(saves.settings()).toEqual({ volume: 0.2, muted: true, quality: 'low', speed: 2 });
+    expect(saves.saveSettings({ volume: 0.2, muted: true, ambience: false, quality: 'low', speed: 2 })).toBe(true);
+    expect(saves.settings()).toEqual({ volume: 0.2, muted: true, ambience: false, quality: 'low', speed: 2 });
   });
 
   it('handles disabled storage, broken JSON, incompatible versions and illegal board shapes', () => {
@@ -176,7 +176,7 @@ describe('checkpoints and fixed time', () => {
     let raw = '{corrupt';
     const saves = new Saves(() => ({ getItem: key => key === STORAGE_KEYS.checkpoint ? raw : null, setItem: () => {} }));
     expect(saves.checkpoint().status).toBe('invalid');
-    raw = JSON.stringify({ version: 2, data: newCheckpoint(4) });
+    raw = JSON.stringify({ version: 999, data: newCheckpoint(4) });
     expect(saves.checkpoint().status).toBe('invalid');
     const broken = newCheckpoint(42);
     broken.map[cellAt(3, 4)] = 'rock';

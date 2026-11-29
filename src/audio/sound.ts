@@ -1,11 +1,13 @@
 import type { GameEvent } from '../game/simulation';
 import type { Settings } from '../game/storage';
 
-type Sound = 'ui' | 'mine' | 'build' | 'summon' | 'hit' | 'bolt' | 'magic' | 'fall' | 'warning' | 'clear' | 'lost';
+type Sound = 'ui' | 'mine' | 'build' | 'summon' | 'hit' | 'bolt' | 'magic' | 'heal' | 'fall' | 'warning' | 'clear' | 'lost';
 
 export class Soundscape {
   private context: AudioContext | undefined;
   private main: GainNode | undefined;
+  private ambience: GainNode | undefined;
+  private visible = !document.hidden;
   private noise: AudioBuffer | undefined;
   private recent = new Map<Sound, number>();
 
@@ -29,6 +31,7 @@ export class Soundscape {
         return;
       }
     }
+    this.syncAmbience();
     if (this.context.state === 'suspended') void this.context.resume().catch(() => undefined);
   }
 
@@ -37,6 +40,12 @@ export class Soundscape {
     if (this.context && this.main) {
       this.main.gain.setTargetAtTime(settings.muted ? 0 : settings.volume * 0.56, this.context.currentTime, 0.025);
     }
+    this.syncAmbience();
+  }
+
+  setVisible(visible: boolean) {
+    this.visible = visible;
+    this.syncAmbience();
   }
 
   handle(event: GameEvent) {
@@ -45,11 +54,13 @@ export class Soundscape {
       case 'build':
       case 'upgrade': this.play('build'); break;
       case 'summon': this.play('summon'); break;
-      case 'hit': this.play(event.style === 'bolt' ? 'bolt' : 'hit'); break;
+      case 'hit': this.play(event.amount < 0 ? 'heal' : event.style === 'bolt' ? 'bolt' : 'hit'); break;
       case 'area': this.play('magic'); break;
       case 'fall': this.play('fall'); break;
       case 'wave-start': this.play('warning'); break;
       case 'wave-clear': this.play('clear'); break;
+      case 'boon': this.play('summon'); break;
+      case 'endless': this.play('warning'); break;
       case 'result': if (!event.victory) this.play('lost'); break;
       case 'guard': this.play('ui'); break;
     }
@@ -59,7 +70,7 @@ export class Soundscape {
     const now = this.context?.currentTime;
     if (now === undefined || this.settings.muted || this.settings.volume === 0) return;
     const last = this.recent.get(sound) ?? -1;
-    if (now - last < (sound === 'hit' || sound === 'bolt' || sound === 'fall' ? 0.125 : 0.055)) return;
+    if (now - last < (sound === 'heal' ? 0.4 : sound === 'hit' || sound === 'bolt' || sound === 'fall' ? 0.125 : 0.055)) return;
     this.recent.set(sound, now);
 
     switch (sound) {
@@ -92,6 +103,9 @@ export class Soundscape {
         this.tone(89, 41, 0.43, 0.26, 'triangle');
         this.tone(365, 540, 0.37, 0.10, 'sine', 0.03);
         break;
+      case 'heal':
+        this.tone(320, 480, 0.17, 0.06, 'sine');
+        break;
       case 'fall':
         this.tone(740, 435, 0.17, 0.09, 'sine');
         break;
@@ -111,6 +125,36 @@ export class Soundscape {
 
   async dispose() {
     if (this.context && this.context.state !== 'closed') await this.context.close().catch(() => undefined);
+  }
+
+  private syncAmbience() {
+    const context = this.context;
+    if (!context || !this.main) return;
+    if (!this.ambience && this.settings.ambience) {
+      const level = context.createGain();
+      level.gain.value = 0;
+      const filter = context.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 180;
+      const pulse = context.createGain();
+      pulse.gain.value = 0.63;
+      filter.connect(pulse).connect(level).connect(this.main);
+      for (const hz of [42, 62.8, 84.2]) {
+        const tone = context.createOscillator();
+        tone.type = hz === 62.8 ? 'triangle' : 'sine';
+        tone.frequency.value = hz;
+        tone.connect(filter);
+        tone.start();
+      }
+      const modulation = context.createOscillator();
+      modulation.frequency.value = 0.17;
+      const variation = context.createGain();
+      variation.gain.value = 0.19;
+      modulation.connect(variation).connect(pulse.gain);
+      modulation.start();
+      this.ambience = level;
+    }
+    this.ambience?.gain.setTargetAtTime(this.settings.ambience && this.visible ? 0.07 : 0, context.currentTime, 0.28);
   }
 
   private chime(pitches: number[], interval: number, life: number, gain: number) {

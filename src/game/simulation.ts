@@ -1,12 +1,14 @@
 import {
-  BUILDINGS, ENEMIES, MONSTERS, RULES, SPELLS, WAVES, buildingLevelFactor, buildingUpgradeCost,
+  BOONS, BUILDINGS, DEFAULT_DIFFICULTY, DIFFICULTIES, ENEMIES, MONSTERS, RULES, SPELLS, WAVES,
+  buildingLevelFactor, buildingUpgradeCost, isPermanentBoon,
 } from '../config';
-import type { BuildingKind, EnemyKind, MonsterKind, SpellKind, Tool } from '../config';
+import type { Boon, BuildingKind, Difficulty, EnemyKind, ExpeditionMode, MonsterKind, PermanentBoon, SpellKind, Tool, Wave } from '../config';
 import {
   CORE_CELL, CORE_POINT, DEFAULT_GUARD, GATE_CELL, GATE_POINT, NEIGHBORS,
   cellAt, distanceField, distanceSquared, generateMap, isCell, isOpen, pointAt, visibleThrough,
 } from '../world/map';
 import type { Point, Terrain } from '../world/map';
+import { boonOffer, waveFor } from './expedition';
 
 export type Phase = 'preparation' | 'defense' | 'victory' | 'defeat';
 export type Check = { ok: true } | { ok: false; message: string };
@@ -29,7 +31,7 @@ interface UnitBody extends Point {
   cooldown: number;
 }
 export type Monster = UnitBody & { team: 'monster'; kind: MonsterKind };
-export type Enemy = UnitBody & { team: 'enemy'; kind: EnemyKind; elite: boolean; bounty: number; damage: number };
+export type Enemy = UnitBody & { team: 'enemy'; kind: EnemyKind; elite: boolean; bounty: number; damage: number; slow: number };
 export type Unit = Monster | Enemy;
 
 export interface Statistics {
@@ -41,6 +43,10 @@ export interface Statistics {
 
 export interface Checkpoint {
   seed: number;
+  difficulty: Difficulty;
+  mode: ExpeditionMode;
+  boons: PermanentBoon[];
+  pendingBoon: boolean;
   map: Terrain[];
   buildings: Building[];
   monsters: Monster[];
@@ -65,6 +71,8 @@ export type GameEvent =
   | { type: 'fall'; at: Point; team: Unit['team']; name: string; gold: number; color: string }
   | { type: 'wave-start'; wave: number }
   | { type: 'wave-clear'; wave: number; gold: number; mana: number }
+  | { type: 'boon'; boon: Boon }
+  | { type: 'endless' }
   | { type: 'result'; victory: boolean };
 
 export function unitName(unit: Unit) {
@@ -75,40 +83,71 @@ export function unitName(unit: Unit) {
 export const unitCell = (unit: Unit) => cellAt(Math.round(unit.x), Math.round(unit.z));
 const where = ({ x, z }: Point): Point => ({ x, z });
 
-export function newCheckpoint(seed: number): Checkpoint {
+export function newCheckpoint(seed: number, difficulty: Difficulty = DEFAULT_DIFFICULTY): Checkpoint {
+  const { gold, mana } = DIFFICULTIES[difficulty];
   return {
-    seed, map: generateMap(seed), buildings: [], monsters: [], gold: RULES.startingGold,
-    mana: RULES.startingMana, coreHp: RULES.coreHp, guard: DEFAULT_GUARD, wave: 0, nextUnitId: 1,
+    seed, difficulty, mode: 'campaign', boons: [], pendingBoon: false,
+    map: generateMap(seed), buildings: [], monsters: [], gold, mana,
+    coreHp: RULES.coreHp, guard: DEFAULT_GUARD, wave: 0, nextUnitId: 1,
     remainingYield: RULES.preparationYieldSeconds, spells: { burst: 0, regen: 0 },
     stats: { defeated: 0, mined: 0, built: 0, elapsed: 0 },
   };
 }
 
 export function outcomeScore(state: Checkpoint) {
-  return state.wave * 1000 + state.stats.defeated * 30 + state.stats.mined * 8
+  const score = state.wave * 1000 + state.stats.defeated * 30 + state.stats.mined * 8
     + state.stats.built * 15 + Math.ceil(state.coreHp) * 2;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(score * DIFFICULTIES[state.difficulty].score));
 }
 
 export class Simulation {
-  phase: Phase = 'preparation';
+  phase: Phase;
   readonly enemies: Enemy[] = [];
   mapRevision = 0;
   private events: GameEvent[] = [];
   private fields = new Map<number, Int16Array>();
-  private occupied: Map<number, Building>;
+  private readonly occupied: Map<number, Building>;
+  private routeCells: number[] | undefined;
+  private waveCache: { number: number; data: Wave } | undefined;
   private incoming = 0;
   private spawnTimer = 0;
 
   constructor(readonly state: Checkpoint) {
     this.occupied = new Map(state.buildings.map(building => [building.cell, building]));
+    this.phase = state.mode === 'campaign' && state.wave === WAVES.length ? 'victory' : 'preparation';
   }
 
   get wave() {
-    return WAVES[Math.min(this.waveNumber, WAVES.length) - 1];
+    const number = this.waveNumber;
+    if (this.waveCache?.number !== number) this.waveCache = { number, data: waveFor(this.state.seed, number) };
+    return this.waveCache.data;
   }
 
   get waveNumber() {
     return this.phase === 'preparation' ? this.state.wave + 1 : this.state.wave;
+  }
+
+  get clearedWaves() {
+    return this.phase === 'defense' || this.phase === 'defeat' ? this.state.wave - 1 : this.state.wave;
+  }
+
+  get boonChoices(): readonly Boon[] {
+    return this.state.pendingBoon ? boonOffer(this.state.seed, this.state.wave, this.state.boons) : [];
+  }
+
+  get route(): readonly number[] {
+    if (this.routeCells) return this.routeCells;
+    const field = this.field(CORE_CELL);
+    const cells = [GATE_CELL];
+    let cell = GATE_CELL;
+    while (field[cell] > 0) {
+      const next = this.nextStep(field, cell);
+      if (next === undefined) break;
+      cells.push(next);
+      cell = next;
+    }
+    this.routeCells = cells;
+    return cells;
   }
 
   get enemyCount() {
@@ -124,10 +163,10 @@ export class Simulation {
 
   get income() {
     let gold = 0;
-    let mana: number = RULES.manaPerSecond;
+    let mana = RULES.manaPerSecond * this.boonFactor('current');
     for (const building of this.state.buildings) {
-      if (building.kind === 'vault') gold += BUILDINGS.vault.yieldRate * buildingLevelFactor(building.level);
-      if (building.kind === 'well') mana += BUILDINGS.well.yieldRate * buildingLevelFactor(building.level);
+      if (building.kind === 'vault') gold += this.buildingYield(building);
+      if (building.kind === 'well') mana += this.buildingYield(building);
     }
     return { gold, mana };
   }
@@ -144,6 +183,43 @@ export class Simulation {
 
   isExposed(cell: number) {
     return isCell(cell) && NEIGHBORS[cell].some(other => isOpen(this.state.map[other]));
+  }
+
+  miningReward(terrain: Terrain) {
+    const base = terrain === 'gold' ? RULES.goldVein : terrain === 'mana' ? RULES.manaVein : 0;
+    return Math.round(base * this.boonFactor('vein'));
+  }
+
+  buildingYield(building: Building) {
+    const data = BUILDINGS[building.kind];
+    return 'yieldRate' in data ? data.yieldRate * buildingLevelFactor(building.level) * this.boonFactor('current') : 0;
+  }
+
+  spellCost(kind: SpellKind) {
+    return Math.round(SPELLS[kind].cost * this.boonFactor('ritual'));
+  }
+
+  spellCooldown(kind: SpellKind) {
+    return SPELLS[kind].cooldown * this.boonFactor('ritual');
+  }
+
+  buildingDamage(building: Building) {
+    const data = BUILDINGS[building.kind];
+    return 'damage' in data ? Math.round(data.damage * buildingLevelFactor(building.level) * this.boonFactor('forge')) : 0;
+  }
+
+  monsterDamage(monster: Monster) {
+    let training = 0;
+    for (const building of this.state.buildings) {
+      if (building.kind !== 'training') continue;
+      const bonus = BUILDINGS.training.bonus * buildingLevelFactor(building.level);
+      if (bonus > training && this.inRange(pointAt(building.cell), monster, BUILDINGS.training.reach)) training = bonus;
+    }
+    return Math.round(MONSTERS[monster.kind].damage * this.boonFactor('pack') * (1 + training));
+  }
+
+  private boonFactor(boon: PermanentBoon) {
+    return this.state.boons.includes(boon) ? BOONS[boon].multiplier : 1;
   }
 
   private get active() {
@@ -177,12 +253,13 @@ export class Simulation {
     if (!check.ok || tool === 'inspect') return check;
     if (tool === 'mine') {
       const terrain = this.state.map[cell];
-      const amount = terrain === 'gold' ? RULES.goldVein : terrain === 'mana' ? RULES.manaVein : 0;
+      const amount = this.miningReward(terrain);
       if (terrain === 'gold' || terrain === 'mana') this.state[terrain] += amount;
       this.state.map[cell] = 'floor';
       this.state.stats.mined += 1;
       this.mapRevision += 1;
       this.fields.clear();
+      this.routeCells = undefined;
       this.events.push({ type: 'mine', cell, terrain, amount });
     } else if (tool === 'guard') {
       this.state.guard = cell;
@@ -241,11 +318,35 @@ export class Simulation {
 
   startWave(): Check {
     if (this.phase !== 'preparation') return denied('準備フェーズでウェーブを開始できます。');
+    if (this.state.pendingBoon) return denied('前のウェーブの報酬を選んでください。');
     this.state.wave += 1;
     this.phase = 'defense';
     this.incoming = 0;
     this.spawnTimer = 0.55;
     this.events.push({ type: 'wave-start', wave: this.state.wave });
+    return allowed;
+  }
+
+  chooseBoon(boon: Boon): Check {
+    if (this.phase !== 'preparation' || !this.boonChoices.includes(boon)) return denied('表示中の報酬から選んでください。');
+    if (isPermanentBoon(boon)) {
+      this.state.boons.push(boon);
+    } else if (boon === 'renewal') {
+      this.state.coreHp = Math.min(RULES.coreHp, this.state.coreHp + BOONS.renewal.amount);
+      this.state.mana += BOONS.renewal.mana;
+    } else {
+      this.state[boon] += BOONS[boon].amount;
+    }
+    this.state.pendingBoon = false;
+    this.events.push({ type: 'boon', boon });
+    return allowed;
+  }
+
+  enterEndless(): Check {
+    if (this.phase !== 'victory' || this.state.mode !== 'campaign') return denied('勇者を倒すと深層防衛に進めます。');
+    this.state.mode = 'endless';
+    this.prepareNextWave();
+    this.events.push({ type: 'endless' });
     return allowed;
   }
 
@@ -258,13 +359,16 @@ export class Simulation {
     this.state.mana += mana * generateFor;
     if (this.phase === 'preparation') this.state.remainingYield = Math.max(0, this.state.remainingYield - dt);
     for (const kind of ['burst', 'regen'] as const) this.state.spells[kind] = Math.max(0, this.state.spells[kind] - dt);
-    for (const building of this.state.buildings) building.cooldown = Math.max(0, building.cooldown - dt);
-
     if (this.phase === 'defense') this.spawnNext(dt);
     for (const monster of this.state.monsters) this.actMonster(monster, dt);
+    for (const building of this.state.buildings) {
+      building.cooldown = Math.max(0, building.cooldown - dt);
+      if (building.cooldown > 0) continue;
+      if (building.kind === 'infirmary') this.treat(building);
+      else if (this.phase === 'defense') this.defend(building);
+    }
     if (this.phase === 'preparation') return;
 
-    for (const building of this.state.buildings) this.defend(building);
     for (const enemy of this.enemies) {
       if (this.state.coreHp <= 0) break;
       this.actEnemy(enemy, dt);
@@ -283,16 +387,22 @@ export class Simulation {
     this.state.gold += gold;
     this.state.mana += mana;
     this.events.push({ type: 'wave-clear', wave: this.state.wave, gold, mana });
-    if (this.state.wave === WAVES.length) {
+    if (this.state.mode === 'campaign' && this.state.wave === WAVES.length) {
       this.phase = 'victory';
+      this.state.pendingBoon = false;
       this.events.push({ type: 'result', victory: true });
       return;
     }
-    this.state.coreHp = Math.min(RULES.coreHp, this.state.coreHp + RULES.coreRecovery);
+    this.prepareNextWave();
+  }
+
+  private prepareNextWave() {
+    this.state.coreHp = Math.min(RULES.coreHp, this.state.coreHp + DIFFICULTIES[this.state.difficulty].recovery);
     for (const monster of this.state.monsters) {
       monster.hp = Math.min(monster.maxHp, monster.hp + Math.ceil(monster.maxHp * RULES.monsterRecovery));
     }
     this.state.remainingYield = RULES.preparationYieldSeconds;
+    this.state.pendingBoon = true;
     this.phase = 'preparation';
   }
 
@@ -300,7 +410,7 @@ export class Simulation {
     if (!isOpen(this.state.map[cell])) return denied('効果の中心に開拓済みのタイルを選んでください。');
     const cooldown = Math.ceil(this.state.spells[kind]);
     if (cooldown > 0) return denied(`再使用まで${cooldown}秒です。`);
-    const check = this.hasFunds('mana', SPELLS[kind].cost);
+    const check = this.hasFunds('mana', this.spellCost(kind));
     if (!check.ok) return check;
     if (!this.spellTargets(kind, pointAt(cell)).length) {
       return denied(kind === 'burst' ? '範囲内に冒険者がいません。' : '範囲内に負傷した魔物がいません。');
@@ -316,16 +426,14 @@ export class Simulation {
 
   private cast(kind: SpellKind, at: Point) {
     const spell = SPELLS[kind];
-    this.state.mana -= spell.cost;
-    this.state.spells[kind] = spell.cooldown;
+    this.state.mana -= this.spellCost(kind);
+    this.state.spells[kind] = this.spellCooldown(kind);
     this.events.push({ type: 'area', at, style: kind, radius: spell.reach, color: spell.color });
     for (const target of this.spellTargets(kind, at)) {
       if (kind === 'burst') {
         this.hit(target, spell.amount, at, 'trap', spell.color);
-      } else {
-        const amount = Math.min(target.maxHp - target.hp, spell.amount);
-        target.hp += amount;
-        this.events.push({ type: 'hit', at: where(target), from: at, amount: -amount, style: 'trap', color: spell.color });
+      } else if (target.team === 'monster') {
+        this.heal(target, spell.amount, at, spell.color);
       }
     }
     this.clearDead();
@@ -345,9 +453,11 @@ export class Simulation {
     const kind = elite ? 'paladin' : entry;
     const stats = ENEMIES[kind];
     const wave = this.state.wave;
-    const hp = Math.round(stats.hp * (1 + (wave - 1) * 0.085) * (elite ? 1.9 : 1));
-    const damage = Math.round(stats.damage * (1 + (wave - 1) * 0.047) * (elite ? 1.24 : 1));
-    this.enemies.push({ ...this.body(GATE_CELL, hp), team: 'enemy', kind, elite, damage, bounty: elite ? 39 : stats.bounty });
+    const depth = Math.max(0, wave - WAVES.length);
+    const difficulty = DIFFICULTIES[this.state.difficulty];
+    const hp = Math.round(stats.hp * (1 + (wave - 1) * 0.085) * (1 + depth * 0.08) * difficulty.health * (elite ? 1.9 : 1));
+    const damage = Math.round(stats.damage * (1 + (wave - 1) * 0.047) * (1 + depth * 0.055) * difficulty.attack * (elite ? 1.24 : 1));
+    this.enemies.push({ ...this.body(GATE_CELL, hp), team: 'enemy', kind, elite, damage, bounty: elite ? 39 : stats.bounty, slow: 0 });
     this.spawnTimer += this.wave.interval;
   }
 
@@ -360,11 +470,15 @@ export class Simulation {
     return distances;
   }
 
+  private nextStep(distances: Int16Array, cell: number) {
+    return NEIGHBORS[cell].find(next => distances[next] === distances[cell] - 1);
+  }
+
   private travel(unit: Unit, goal: number, distance: number) {
     if (unit.nextCell === null) {
       const field = this.field(goal);
       if (field[unit.cell] <= 0) return;
-      const lower = NEIGHBORS[unit.cell].find(next => field[next] === field[unit.cell] - 1);
+      const lower = this.nextStep(field, unit.cell);
       if (lower === undefined) return;
       unit.nextCell = lower;
     }
@@ -409,7 +523,8 @@ export class Simulation {
     if (candidate) {
       if (monster.cooldown <= 0) {
         monster.cooldown = stats.interval;
-        this.hit(candidate, stats.damage, monster, monster.kind === 'imp' ? 'bolt' : 'melee', stats.color, monster.id);
+        if (monster.kind === 'slime') candidate.slow = MONSTERS.slime.slowFor;
+        this.hit(candidate, this.monsterDamage(monster), monster, monster.kind === 'imp' ? 'bolt' : 'melee', stats.color, monster.id);
       }
       return;
     }
@@ -420,6 +535,7 @@ export class Simulation {
   private actEnemy(enemy: Enemy, dt: number) {
     if (enemy.hp <= 0) return;
     enemy.cooldown = Math.max(0, enemy.cooldown - dt);
+    enemy.slow = Math.max(0, enemy.slow - dt);
     const stats = ENEMIES[enemy.kind];
     const monster = this.nearest(enemy, this.state.monsters, unit => this.inRange(enemy, unit, stats.reach));
     if (monster || this.inRange(enemy, CORE_POINT, stats.reach)) {
@@ -429,16 +545,16 @@ export class Simulation {
       if (monster) {
         this.hit(monster, enemy.damage, enemy, style, stats.color, enemy.id);
       } else {
-        this.state.coreHp = Math.max(0, this.state.coreHp - enemy.damage);
-        this.events.push({ type: 'hit', from: where(enemy), at: CORE_POINT, amount: enemy.damage, style, color: stats.color, attacker: enemy.id });
+        const damage = Math.round(enemy.damage * this.boonFactor('bulwark'));
+        this.state.coreHp = Math.max(0, this.state.coreHp - damage);
+        this.events.push({ type: 'hit', from: where(enemy), at: CORE_POINT, amount: damage, style, color: stats.color, attacker: enemy.id });
       }
       return;
     }
-    this.travel(enemy, CORE_CELL, stats.speed * dt);
+    this.travel(enemy, CORE_CELL, stats.speed * dt * (enemy.slow > 0 ? MONSTERS.slime.speedFactor : 1));
   }
 
   private defend(building: Building) {
-    if (building.cooldown > 0) return;
     const data = BUILDINGS[building.kind];
     if (!('damage' in data)) return;
     const at = pointAt(building.cell);
@@ -447,7 +563,7 @@ export class Simulation {
     const target = this.nearest(at, this.enemies, enemy => this.inRange(at, enemy, trigger));
     if (!target) return;
     building.cooldown = data.interval;
-    const damage = Math.round(data.damage * buildingLevelFactor(building.level));
+    const damage = this.buildingDamage(building);
     if (building.kind === 'flame') {
       this.events.push({ type: 'area', at, style: 'flame', radius: data.reach, color: data.color });
       for (const enemy of this.enemies) {
@@ -456,6 +572,29 @@ export class Simulation {
     } else {
       this.hit(target, damage, at, turret ? 'bolt' : 'trap', data.color);
     }
+  }
+
+  private treat(building: Building) {
+    const data = BUILDINGS.infirmary;
+    const at = pointAt(building.cell);
+    let target: Monster | undefined;
+    let lowest = 1;
+    for (const monster of this.state.monsters) {
+      const ratio = monster.hp / monster.maxHp;
+      if (ratio > 0 && ratio < lowest && this.inRange(at, monster, data.reach)) {
+        lowest = ratio;
+        target = monster;
+      }
+    }
+    if (!target) return;
+    building.cooldown = data.interval;
+    this.heal(target, Math.round(data.heal * buildingLevelFactor(building.level)), at, data.color);
+  }
+
+  private heal(target: Monster, healing: number, from: Point, color: string) {
+    const amount = Math.min(target.maxHp - target.hp, healing);
+    target.hp += amount;
+    this.events.push({ type: 'hit', at: where(target), from: where(from), amount: -amount, style: 'trap', color });
   }
 
   private hit(target: Unit, amount: number, from: Point, style: 'bolt' | 'melee' | 'arrow' | 'trap', color: string, attacker?: number) {

@@ -1,4 +1,5 @@
 import { RULES, WAVES } from '../../src/config';
+import type { Boon, Difficulty } from '../../src/config';
 import { Simulation, newCheckpoint } from '../../src/game/simulation';
 import { FIRST_GOLD, cellAt } from '../../src/world/map';
 
@@ -8,8 +9,8 @@ export function tick(game: Simulation, seconds: number) {
   for (let i = 0; i < Math.ceil(seconds * RULES.stepsPerSecond); i += 1) game.step(STEP);
 }
 
-export function newCampaign() {
-  const game = new Simulation(newCheckpoint(817));
+export function newCampaign(difficulty?: Difficulty) {
+  const game = new Simulation(newCheckpoint(817, difficulty));
   game.useTool('mine', FIRST_GOLD);
   game.useTool('altar', cellAt(10, 13));
   game.useTool('turret', cellAt(12, 11));
@@ -20,6 +21,9 @@ export function newCampaign() {
 
 export function prepareCampaignWave(game: Simulation) {
   const artillery = [[12, 10], [12, 12], [11, 11], [13, 11], [11, 12], [13, 12], [14, 12], [10, 11]];
+  const preference: Boon[] = ['forge', 'pack', 'current', 'ritual', 'gold', 'bulwark'];
+  const offer = game.boonChoices;
+  if (offer.length) game.chooseBoon(preference.find(boon => offer.includes(boon)) ?? offer[0]);
   tick(game, 32);
   if (game.state.wave > 0) game.useTool('vault', cellAt(15, 14));
   if (game.state.wave > 2) game.useTool('altar', cellAt(10, 14));
@@ -38,8 +42,8 @@ export function defendCampaignWave(game: Simulation) {
   if (game.state.monsters.length < 4) game.summon('golem');
 }
 
-export function finalCheckpoint() {
-  const game = newCampaign();
+export function finalCheckpoint(difficulty?: Difficulty) {
+  const game = newCampaign(difficulty);
   for (let wave = 0; wave < WAVES.length - 1; wave += 1) {
     prepareCampaignWave(game);
     if (!game.startWave().ok) throw new Error('Campaign setup could not start its wave');

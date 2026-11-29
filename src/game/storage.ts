@@ -1,21 +1,32 @@
-import { BUILDINGS, MONSTERS, RULES, SPELLS, WAVES } from '../config';
-import type { BuildingKind, MonsterKind } from '../config';
+import { BUILDINGS, DEFAULT_DIFFICULTY, RULES, SPELLS, WAVES, isBoon, isBuildingKind, isDifficulty, isMonsterKind, isPermanentBoon } from '../config';
+import type { Difficulty, ExpeditionMode } from '../config';
 import { AREA, CORE_CELL, GATE_CELL, NEIGHBORS, distanceField, isCell, isOpen, pointAt } from '../world/map';
 import type { Terrain } from '../world/map';
+import { ACHIEVEMENTS, achieved } from './expedition';
+import type { Achievement } from './expedition';
 import type { Building, Checkpoint, Monster, Statistics } from './simulation';
 
 export type Quality = 'low' | 'medium' | 'high';
 export type Speed = 1 | 2 | 3;
-export interface Settings { volume: number; muted: boolean; quality: Quality; speed: Speed }
-export interface Result extends Statistics { victory: boolean; wave: number; seed: number; score: number }
-interface Archive { last: Result; best: Result }
+export interface Settings { volume: number; muted: boolean; ambience: boolean; quality: Quality; speed: Speed }
+export interface Result extends Statistics {
+  victory: boolean;
+  wave: number;
+  seed: number;
+  score: number;
+  difficulty: Difficulty;
+  mode: ExpeditionMode;
+}
+export interface Archive { last: Result; records: Result[] }
 type Read<T> = { status: 'valid'; data: T } | { status: 'none' | 'invalid' | 'unavailable' };
 
-export const DEFAULT_SETTINGS: Settings = { volume: 0.62, muted: false, quality: 'high', speed: 1 };
+export const DEFAULT_SETTINGS: Settings = { volume: 0.62, muted: false, ambience: true, quality: 'high', speed: 1 };
 export const STORAGE_KEYS = {
-  checkpoint: 'dungeon-core:checkpoint', settings: 'dungeon-core:settings', archive: 'dungeon-core:archive',
+  checkpoint: 'dungeon-core:checkpoint', settings: 'dungeon-core:settings',
+  archive: 'dungeon-core:archive', achievements: 'dungeon-core:achievements',
 } as const;
-const SCHEMA = 1;
+export const SAVE_VERSION = 2;
+const maxCount = Number.MAX_SAFE_INTEGER;
 const terrain = new Set(['rock', 'gold', 'mana', 'floor', 'core', 'gate']);
 const dictionary = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,18 +36,18 @@ const integer = (value: unknown, min: number, max: number): value is number =>
   bounded(value, min, max) && Number.isInteger(value);
 
 function isStatistics(value: unknown): value is Statistics {
-  return dictionary(value) && integer(value.defeated, 0, 10000) && integer(value.mined, 0, AREA)
-    && integer(value.built, 0, AREA) && bounded(value.elapsed, 0, Number.MAX_SAFE_INTEGER);
+  return dictionary(value) && integer(value.defeated, 0, maxCount) && integer(value.mined, 0, AREA)
+    && integer(value.built, 0, AREA) && bounded(value.elapsed, 0, maxCount);
 }
 
 function isBuilding(value: unknown): value is Building {
-  return dictionary(value) && isCell(value.cell) && typeof value.kind === 'string' && Object.hasOwn(BUILDINGS, value.kind)
+  return dictionary(value) && isCell(value.cell) && typeof value.kind === 'string' && isBuildingKind(value.kind)
     && integer(value.level, 1, RULES.maxBuildingLevel) && bounded(value.cooldown, 0, 120);
 }
 
 function isMonster(value: unknown, map: readonly Terrain[]): value is Monster {
-  if (!dictionary(value) || value.team !== 'monster' || typeof value.kind !== 'string' || !Object.hasOwn(MONSTERS, value.kind)
-    || !integer(value.id, 1, 1000000) || !isCell(value.cell) || !isOpen(map[value.cell])
+  if (!dictionary(value) || value.team !== 'monster' || typeof value.kind !== 'string' || !isMonsterKind(value.kind)
+    || !integer(value.id, 1, maxCount - 1) || !isCell(value.cell) || !isOpen(map[value.cell])
     || !bounded(value.maxHp, 1, 1000000) || !bounded(value.hp, 1, value.maxHp)
     || !bounded(value.cooldown, 0, 120)) return false;
 
@@ -49,11 +60,17 @@ function isMonster(value: unknown, map: readonly Terrain[]): value is Monster {
 }
 
 export function isCheckpoint(value: unknown): value is Checkpoint {
-  if (!dictionary(value) || !integer(value.seed, 0, 0xffffffff) || !integer(value.wave, 0, WAVES.length - 1)
-    || !bounded(value.gold, 0, 1e9) || !bounded(value.mana, 0, 1e9) || !bounded(value.coreHp, 1, RULES.coreHp)
-    || !integer(value.nextUnitId, 1, 1000001) || !bounded(value.remainingYield, 0, RULES.preparationYieldSeconds)
+  if (!dictionary(value) || !integer(value.seed, 0, 0xffffffff) || !integer(value.wave, 0, maxCount - 1)
+    || !bounded(value.gold, 0, maxCount) || !bounded(value.mana, 0, maxCount) || !bounded(value.coreHp, 1, RULES.coreHp)
+    || !integer(value.nextUnitId, 1, maxCount) || !bounded(value.remainingYield, 0, RULES.preparationYieldSeconds)
     || !isCell(value.guard) || !isStatistics(value.stats) || !dictionary(value.spells)
     || !bounded(value.spells.burst, 0, SPELLS.burst.cooldown) || !bounded(value.spells.regen, 0, SPELLS.regen.cooldown)) return false;
+  if (!isExpedition(value) || typeof value.pendingBoon !== 'boolean' || !Array.isArray(value.boons)
+    || !value.boons.every(boon => typeof boon === 'string' && isBoon(boon) && isPermanentBoon(boon))
+    || new Set(value.boons).size !== value.boons.length) return false;
+  if (value.mode === 'campaign' && value.wave > WAVES.length) return false;
+  if (value.mode === 'endless' && value.wave < WAVES.length) return false;
+  if (value.pendingBoon && (value.wave === 0 || (value.mode === 'campaign' && value.wave === WAVES.length))) return false;
 
   if (!Array.isArray(value.map) || value.map.length !== AREA
     || !value.map.every(kind => typeof kind === 'string' && terrain.has(kind))) return false;
@@ -83,34 +100,74 @@ export function isCheckpoint(value: unknown): value is Checkpoint {
 }
 
 function isSettings(value: unknown): value is Settings {
-  return dictionary(value) && bounded(value.volume, 0, 1) && typeof value.muted === 'boolean'
+  return dictionary(value) && bounded(value.volume, 0, 1) && typeof value.muted === 'boolean' && typeof value.ambience === 'boolean'
     && (value.quality === 'low' || value.quality === 'medium' || value.quality === 'high')
     && (value.speed === 1 || value.speed === 2 || value.speed === 3);
 }
 
+function isExpedition(value: Record<string, unknown>): value is Record<string, unknown> & Pick<Result, 'difficulty' | 'mode'> {
+  return typeof value.difficulty === 'string' && isDifficulty(value.difficulty) && (value.mode === 'campaign' || value.mode === 'endless');
+}
+
 function isResult(value: unknown): value is Result {
-  if (!dictionary(value)) return false;
+  if (!dictionary(value) || !isExpedition(value)) return false;
   const { wave, seed, score, victory } = value;
-  return isStatistics(value) && integer(wave, 1, WAVES.length) && integer(seed, 0, 0xffffffff)
-    && integer(score, 0, 1e9) && typeof victory === 'boolean';
+  return isStatistics(value) && integer(wave, 1, maxCount) && integer(seed, 0, 0xffffffff)
+    && integer(score, 0, maxCount) && typeof victory === 'boolean'
+    && (value.mode === 'campaign' ? wave <= WAVES.length && (!victory || wave === WAVES.length) : wave > WAVES.length && !victory);
+}
+
+function recordKey(result: Result) {
+  return result.mode + '/' + result.difficulty;
+}
+
+function isArchive(value: unknown): value is Archive {
+  return dictionary(value) && isResult(value.last) && Array.isArray(value.records)
+    && value.records.length >= 1 && value.records.length <= 6 && value.records.every(isResult)
+    && new Set(value.records.map(recordKey)).size === value.records.length;
+}
+
+const legacyExpedition = { difficulty: DEFAULT_DIFFICULTY, mode: 'campaign' } as const;
+
+function migrateCheckpoint(value: unknown) {
+  if (!dictionary(value) || !integer(value.wave, 0, WAVES.length - 1)) return undefined;
+  return { ...value, ...legacyExpedition, boons: [], pendingBoon: false };
+}
+
+function migrateArchive(value: unknown) {
+  if (!dictionary(value) || !dictionary(value.last) || !dictionary(value.best)) return undefined;
+  return { last: { ...value.last, ...legacyExpedition }, records: [{ ...value.best, ...legacyExpedition }] };
 }
 
 export class Saves {
   constructor(private source: () => Pick<Storage, 'getItem' | 'setItem'> = () => localStorage) {}
 
   checkpoint() {
-    return this.read(STORAGE_KEYS.checkpoint, isCheckpoint);
+    return this.read(STORAGE_KEYS.checkpoint, isCheckpoint, migrateCheckpoint);
   }
 
   settings(): Settings {
-    const result = this.read(STORAGE_KEYS.settings, isSettings);
+    const result = this.read(STORAGE_KEYS.settings, isSettings, value => dictionary(value) ? { ...value, ambience: false } : undefined);
     return result.status === 'valid' ? result.data : { ...DEFAULT_SETTINGS };
   }
 
   archive() {
-    const result = this.read(STORAGE_KEYS.archive, (value): value is Archive =>
-      dictionary(value) && isResult(value.last) && isResult(value.best));
+    const result = this.read(STORAGE_KEYS.archive, isArchive, migrateArchive);
     return result.status === 'valid' ? result.data : null;
+  }
+
+  achievements() {
+    const saved = this.read(STORAGE_KEYS.achievements, (value): value is Achievement[] =>
+      Array.isArray(value) && value.every(id => typeof id === 'string' && Object.hasOwn(ACHIEVEMENTS, id)));
+    const unlocked = new Set<Achievement>(saved.status === 'valid' ? saved.data : []);
+    const archive = this.archive();
+    if (archive) {
+      for (const result of [archive.last, ...archive.records]) {
+        const cleared = result.victory ? result.wave : result.wave - 1;
+        for (const id of achieved(result, cleared, result.difficulty)) unlocked.add(id);
+      }
+    }
+    return unlocked;
   }
 
   saveCheckpoint(state: Checkpoint) {
@@ -122,13 +179,19 @@ export class Saves {
   }
 
   saveResult(last: Result) {
-    const prior = this.archive()?.best;
-    const best = !prior || Number(last.victory) > Number(prior.victory)
-      || (last.victory === prior.victory && last.score > prior.score) ? last : prior;
-    return this.write(STORAGE_KEYS.archive, { last, best });
+    const key = recordKey(last);
+    const records = this.archive()?.records ?? [];
+    const prior = records.find(result => recordKey(result) === key);
+    const better = !prior || Number(last.victory) > Number(prior.victory)
+      || (last.victory === prior.victory && (last.wave > prior.wave || (last.wave === prior.wave && last.score > prior.score)));
+    return this.write(STORAGE_KEYS.archive, { last, records: better ? [...records.filter(result => recordKey(result) !== key), last] : records });
   }
 
-  private read<T>(key: string, validate: (data: unknown) => data is T): Read<T> {
+  saveAchievements(unlocked: ReadonlySet<Achievement>) {
+    return this.write(STORAGE_KEYS.achievements, [...new Set([...this.achievements(), ...unlocked])]);
+  }
+
+  private read<T>(key: string, validate: (data: unknown) => data is T, migrate?: (data: unknown) => unknown): Read<T> {
     let raw: string | null;
     try {
       raw = this.source().getItem(key);
@@ -138,8 +201,9 @@ export class Saves {
     if (raw === null) return { status: 'none' };
     try {
       const envelope: unknown = JSON.parse(raw);
-      if (dictionary(envelope) && envelope.version === SCHEMA && validate(envelope.data)) {
-        return { status: 'valid', data: envelope.data };
+      if (dictionary(envelope)) {
+        const data = envelope.version === SAVE_VERSION ? envelope.data : envelope.version === 1 ? migrate?.(envelope.data) : undefined;
+        if (validate(data)) return { status: 'valid', data };
       }
     } catch {
       return { status: 'invalid' };
@@ -149,18 +213,10 @@ export class Saves {
 
   private write(key: string, data: unknown) {
     try {
-      this.source().setItem(key, JSON.stringify({ version: SCHEMA, data }));
+      this.source().setItem(key, JSON.stringify({ version: SAVE_VERSION, data }));
       return true;
     } catch {
       return false;
     }
   }
-}
-
-export function isBuildingKind(value: string): value is BuildingKind {
-  return Object.hasOwn(BUILDINGS, value);
-}
-
-export function isMonsterKind(value: string): value is MonsterKind {
-  return Object.hasOwn(MONSTERS, value);
 }

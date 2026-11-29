@@ -1,12 +1,13 @@
 import '@fontsource-variable/cinzel';
 import './styles/game.css';
 import { Soundscape } from './audio/sound';
-import { BUILDINGS, BUILD_KEYS, MONSTERS, RULES } from './config';
-import type { Tool } from './config';
+import { BOONS, BUILDINGS, BUILD_KEYS, DEFAULT_DIFFICULTY, MONSTERS, RULES, isBoon, isBuildingKind, isDifficulty, isMonsterKind } from './config';
+import type { Difficulty, Tool } from './config';
 import { FixedClock } from './game/clock';
+import { ACHIEVEMENTS, achieved } from './game/expedition';
 import { Simulation, newCheckpoint, outcomeScore } from './game/simulation';
 import type { Check, Checkpoint, GameEvent } from './game/simulation';
-import { Saves, isBuildingKind, isMonsterKind } from './game/storage';
+import { Saves } from './game/storage';
 import type { Result, Settings } from './game/storage';
 import { DungeonView } from './render/view';
 import { Dashboard } from './ui/dashboard';
@@ -14,14 +15,16 @@ import type { Modal, Tray, ViewState } from './ui/dashboard';
 import { CORE_CELL, CORE_POINT, FIRST_GOLD, cellAt } from './world/map';
 
 const saves = new Saves();
-const audio = new Soundscape(saves.settings());
+const settings = saves.settings();
+const unlocked = saves.achievements();
+const audio = new Soundscape(settings);
 const clock = new FixedClock();
 const canvas = document.querySelector<HTMLCanvasElement>('#dungeon')!;
 const ui = new Dashboard(document.querySelector<HTMLElement>('#app')!);
 const listeners = new AbortController();
 const { signal } = listeners;
 const cameraKeys = new Set<string>();
-const view: ViewState = { selected: CORE_CELL, unit: null, tool: 'inspect', tray: null, paused: false, settings: saves.settings() };
+const view: ViewState = { selected: CORE_CELL, unit: null, tool: 'inspect', tray: null, paused: false, minimap: true, settings };
 const titleDungeon = new Simulation(newCheckpoint(0x1d6a08c));
 titleDungeon.useTool('well', cellAt(14, 11));
 titleDungeon.useTool('well', cellAt(10, 15));
@@ -46,6 +49,7 @@ let lastSave = lastFrame;
 let warning = false;
 let saveWarned = false;
 let frameId = 0;
+let capturing = false;
 
 try {
   scene = new DungeonView(canvas, ui.effects);
@@ -63,7 +67,7 @@ function showTitle() {
   if (ui.dialog.open) ui.dialog.close();
   scene?.setGame(titleDungeon, true);
   const record = saves.checkpoint();
-  ui.title(record.status, record.status === 'valid' ? record.data.wave + 1 : undefined);
+  ui.title(record.status, record.status === 'valid' ? record.data : undefined);
   clearHover();
 }
 
@@ -81,15 +85,17 @@ function enter(state: Checkpoint, restored: boolean) {
   saveWarned = false;
   result = undefined;
   scene?.setGame(game, false);
-  ui.enter(state.seed, restored);
-  savePreparation();
+  ui.enter(game, restored);
+  unlockAchievements(game);
+  saveProgress();
   clearHover();
   refresh();
-  canvas.focus({ preventScroll: true });
+  if (game.phase === 'victory') showResult(game, true, false);
+  else canvas.focus({ preventScroll: true });
 }
 
-function savePreparation() {
-  if (active?.phase !== 'preparation') return;
+function saveProgress() {
+  if (!active || (active.phase !== 'preparation' && active.phase !== 'victory')) return;
   lastSave = performance.now();
   if (!saves.saveCheckpoint(active.state) && !saveWarned) {
     saveWarned = true;
@@ -98,7 +104,7 @@ function savePreparation() {
 }
 
 function refresh() {
-  if (active) ui.update(active, view);
+  if (active) ui.update(active, view, scene?.cameraCell ?? null);
 }
 
 function updateSettings(patch: Partial<Settings>, persist = true) {
@@ -124,20 +130,21 @@ function renew() {
     input.focus();
     return;
   }
-  enter(newCheckpoint(seed), false);
+  const difficulty = ui.dialog.querySelector<HTMLInputElement>('input[name="difficulty"]:checked')?.value;
+  enter(newCheckpoint(seed, difficulty && isDifficulty(difficulty) ? difficulty : DEFAULT_DIFFICULTY), false);
 }
 
-function openNew(seed?: number) {
+function openNew(seed?: number, difficulty?: Difficulty) {
   modalBack = modal === 'result' ? 'result' : null;
   modal = 'new';
   const status = saves.checkpoint().status;
-  ui.showNew(status === 'valid' || status === 'invalid', seed);
+  ui.showNew(status === 'valid' || status === 'invalid', seed, difficulty);
 }
 
 function resumeSave() {
   const record = saves.checkpoint();
   if (record.status === 'valid') enter(record.data, true);
-  else ui.notify('準備フェーズのセーブを読み込めません。', true);
+  else ui.notify('セーブを読み込めません。', true);
 }
 
 function openPause() {
@@ -164,7 +171,8 @@ function dismiss() {
 
 function setTool(tool: Tool) {
   view.tool = view.tool === tool ? 'inspect' : tool;
-  view.tray = view.tool === 'burst' || view.tool === 'regen' ? 'magic' : null;
+  view.tray = view.tool === 'burst' || view.tool === 'regen' ? 'magic'
+    : view.tool === 'training' || view.tool === 'infirmary' ? 'facilities' : null;
   refresh();
 }
 
@@ -183,7 +191,7 @@ function cancelTool() {
 function togglePause() {
   if (!active || active.phase === 'defeat' || active.phase === 'victory') return;
   view.paused = !view.paused;
-  if (view.paused) savePreparation();
+  if (view.paused) saveProgress();
   refresh();
 }
 
@@ -199,16 +207,82 @@ function operate(run: (game: Simulation) => Check) {
     return;
   }
   dispatch(active);
-  savePreparation();
+  saveProgress();
   refresh();
 }
 
 function dispatch(game: Simulation) {
-  for (const event of game.takeEvents()) {
+  const events = game.takeEvents();
+  let progress = false;
+  for (const event of events) {
     audio.handle(event);
     scene?.play(event);
     updateLog(event, game);
+    if (event.type === 'mine' || event.type === 'build' || event.type === 'fall' || event.type === 'wave-clear') progress = true;
   }
+  if (progress) unlockAchievements(game);
+}
+
+function unlockAchievements(game: Simulation) {
+  const additions = achieved(game.state.stats, game.clearedWaves, game.state.difficulty).filter(id => !unlocked.has(id));
+  for (const id of additions) {
+    unlocked.add(id);
+    ui.logEvent('実績解除　' + ACHIEVEMENTS[id].name, 'gold');
+  }
+  if (additions.length) saves.saveAchievements(unlocked);
+}
+
+function showResult(game: Simulation, victory: boolean, record: boolean) {
+  const { stats, seed, wave, difficulty, mode } = game.state;
+  result = { ...stats, victory, seed, wave, difficulty, mode, score: outcomeScore(game.state) };
+  if (record) saves.saveResult(result);
+  resultBest = saves.archive()?.records.find(entry => entry.mode === mode && entry.difficulty === difficulty)?.score ?? result.score;
+  const checkpoint = saves.checkpoint();
+  canRetry = !victory && checkpoint.status === 'valid' && checkpoint.data.seed === seed
+    && checkpoint.data.mode === mode && checkpoint.data.difficulty === difficulty && checkpoint.data.wave === wave - 1;
+  modal = 'result';
+  modalBack = null;
+  ui.showResult(result, canRetry, resultBest);
+}
+
+function nextDepth() {
+  const game = active;
+  if (!game || !game.enterEndless().ok) return;
+  modal = modalBack = null;
+  result = undefined;
+  ui.dialog.close();
+  cancelTool();
+  dispatch(game);
+  saveProgress();
+  canvas.focus({ preventScroll: true });
+}
+
+async function captureDungeon() {
+  const game = active;
+  if (!game || !scene || !rendering || capturing) return;
+  capturing = true;
+  try {
+    const png = await scene.capture();
+    if (!png) throw new Error('Capture unavailable');
+    const url = URL.createObjectURL(png);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dungeon-core-${game.state.seed}-wave-${game.waveNumber}.png`;
+    (ui.dialog.open ? ui.dialog : document.body).append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    ui.notify('3D画面を撮影できませんでした。', true);
+  } finally {
+    capturing = false;
+  }
+}
+
+function toggleMinimap() {
+  if (!active) return;
+  view.minimap = !view.minimap;
+  refresh();
 }
 
 function updateLog(event: GameEvent, game: Simulation) {
@@ -242,18 +316,16 @@ function updateLog(event: GameEvent, game: Simulation) {
     case 'wave-clear':
       ui.logEvent(`第${event.wave}波を防衛　+${event.gold} GOLD`, 'gold');
       ui.notify(`第${event.wave}波 防衛成功　+${event.gold} GOLD　+${event.mana} MANA`, false, 3.8);
-      savePreparation();
+      saveProgress();
       break;
-    case 'result': {
-      result = { ...game.state.stats, victory: event.victory, seed: game.state.seed, wave: game.state.wave, score: outcomeScore(game.state) };
-      saves.saveResult(result);
-      resultBest = saves.archive()?.best.score ?? result.score;
-      canRetry = !event.victory && saves.checkpoint().status === 'valid';
-      modal = 'result';
-      modalBack = null;
-      ui.showResult(result, canRetry, resultBest);
+    case 'boon':
+      ui.logEvent(BOONS[event.boon].name + 'を獲得', 'gold');
       break;
-    }
+    case 'endless':
+      ui.logEvent('深層防衛に進んだ', 'violet');
+      ui.notify('冒険者の新たな遠征隊が近づいています。');
+      break;
+    case 'result': showResult(game, event.victory, true); break;
   }
 }
 
@@ -272,7 +344,7 @@ ui.root.addEventListener('click', event => {
 
   switch (action) {
     case 'new': openNew(); break;
-    case 'same-seed': openNew(result?.seed); break;
+    case 'same-seed': openNew(result?.seed, result?.difficulty); break;
     case 'confirm-new': renew(); break;
     case 'continue': resumeSave(); break;
     case 'settings':
@@ -287,11 +359,23 @@ ui.root.addEventListener('click', event => {
       break;
     case 'credits':
       modal = 'credits';
-      ui.showCredits(saves.archive()?.best);
+      ui.showCredits();
+      break;
+    case 'records':
+      modalBack = modal === 'pause' ? 'pause' : null;
+      modal = 'records';
+      ui.showRecords(saves.archive(), unlocked);
       break;
     case 'close': dismiss(); break;
     case 'pause-menu': if (active) openPause(); break;
     case 'pause': togglePause(); break;
+    case 'capture': void captureDungeon(); break;
+    case 'map-toggle': toggleMinimap(); break;
+    case 'map-focus': {
+      const cell = event.detail > 0 ? ui.minimap.cellUnder(event.clientX, event.clientY) : view.selected ?? CORE_CELL;
+      if (cell !== null && active) scene?.focus(cell);
+      break;
+    }
     case 'speed': updateSettings({ speed: view.settings.speed === 3 ? 1 : view.settings.speed === 1 ? 2 : 3 }); break;
     case 'exit':
       modalBack = 'pause';
@@ -299,18 +383,36 @@ ui.root.addEventListener('click', event => {
       ui.showExit(active?.phase === 'defense');
       break;
     case 'confirm-exit':
-      savePreparation();
+      saveProgress();
       showTitle();
       break;
     case 'return-title': showTitle(); break;
     case 'tool':
       if (value && (value === 'mine' || value === 'guard' || value === 'burst' || value === 'regen' || isBuildingKind(value))) setTool(value);
       break;
-    case 'tray': if (value === 'summon' || value === 'magic') setTray(value); break;
+    case 'tray': if (value === 'summon' || value === 'magic' || value === 'facilities') setTray(value); break;
     case 'summon': if (value && isMonsterKind(value)) operate(game => game.summon(value)); break;
     case 'upgrade': if (view.selected !== null) operate(game => game.upgrade(view.selected!)); break;
+    case 'boon-menu':
+      if (active?.phase === 'preparation' && active.state.pendingBoon && !view.paused) {
+        modal = 'boon';
+        ui.showBoons(active.boonChoices, active.state.wave);
+      }
+      break;
+    case 'choose-boon':
+      if (modal === 'boon' && value && isBoon(value)) {
+        const game = active;
+        if (game?.chooseBoon(value).ok) {
+          dismiss();
+          dispatch(game);
+          saveProgress();
+          refresh();
+        }
+      }
+      break;
+    case 'endless': if (modal === 'result') nextDepth(); break;
     case 'start-wave':
-      savePreparation();
+      saveProgress();
       operate(game => game.startWave());
       break;
   }
@@ -337,6 +439,8 @@ ui.dialog.addEventListener('input', event => {
 ui.dialog.addEventListener('change', event => {
   const target = event.target;
   if (target instanceof HTMLInputElement && target.id === 'mute') updateSettings({ muted: target.checked });
+  if (target instanceof HTMLInputElement && target.id === 'ambience') updateSettings({ ambience: target.checked });
+  if (target instanceof HTMLInputElement && target.name === 'difficulty' && isDifficulty(target.value)) ui.describeDifficulty(target.value);
   if (target instanceof HTMLInputElement && target.id === 'volume') saves.saveSettings(view.settings);
   if (target instanceof HTMLSelectElement && target.id === 'quality') {
     const quality = target.value;
@@ -401,6 +505,12 @@ window.addEventListener('keydown', event => {
     event.preventDefault();
   } else if (event.code === 'KeyF') {
     scene?.focus();
+  } else if (event.code === 'KeyM') {
+    toggleMinimap();
+  } else if (event.code === 'KeyP') {
+    void captureDungeon();
+  } else if (event.code === 'KeyB') {
+    setTray('facilities');
   } else if (event.code === 'KeyX' || event.code === 'KeyC') {
     setTool(event.code === 'KeyX' ? 'burst' : 'regen');
   } else if (/^(Digit|Numpad)[1-9]$/.test(event.code)) {
@@ -412,21 +522,22 @@ window.addEventListener('keydown', event => {
 }, { signal });
 window.addEventListener('keyup', event => cameraKeys.delete(event.code), { signal });
 window.addEventListener('blur', () => cameraKeys.clear(), { signal });
-window.addEventListener('pagehide', savePreparation, { signal });
+window.addEventListener('pagehide', saveProgress, { signal });
 document.addEventListener('visibilitychange', () => {
   lastFrame = performance.now();
   cameraKeys.clear();
   clearHover();
+  audio.setVisible(!document.hidden);
   clock.advance(0, 1, true, () => {});
   if (document.hidden) {
-    savePreparation();
+    saveProgress();
     refresh();
   }
 }, { signal });
 canvas.addEventListener('webglcontextlost', event => {
   event.preventDefault();
   rendering = false;
-  savePreparation();
+  saveProgress();
   ui.displayError('グラフィック接続が中断されました。描画が戻らない場合は、ページを再読み込みしてください。');
 }, { signal });
 canvas.addEventListener('webglcontextrestored', () => {
@@ -448,7 +559,7 @@ function frame(now: number) {
       lastUI = now;
       refresh();
     }
-    if (!paused && now - lastSave > 12000) savePreparation();
+    if (!paused && game.phase === 'preparation' && now - lastSave > 12000) saveProgress();
   }
   if (scene && !sleeping) {
     if (!modal) scene.moveCamera(cameraKeys, elapsed);
@@ -467,7 +578,7 @@ function frame(now: number) {
       scene.mark(view.selected, hover, view.tool, check?.ok === true);
     }
     scene.draw(elapsed, paused && !!game);
-    if (game) scene.placeLabels(ui.labels, game.state.map[FIRST_GOLD] === 'gold' && !game.state.stats.mined && game.phase === 'preparation');
+    if (game) scene.placeLabels(ui.labels, ui.guideCell);
   }
   frameId = requestAnimationFrame(frame);
 }

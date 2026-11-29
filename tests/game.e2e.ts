@@ -1,18 +1,21 @@
 import { expect, test } from '@playwright/test';
 import type { Page, TestInfo } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { Vector3 } from 'three';
-import { BUILDINGS, RULES } from '../src/config';
-import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../src/game/storage';
+import { BUILDINGS, DIFFICULTIES, RULES } from '../src/config';
+import { newCheckpoint } from '../src/game/simulation';
+import { DEFAULT_SETTINGS, SAVE_VERSION, STORAGE_KEYS } from '../src/game/storage';
 import { startingCamera } from '../src/render/camera';
 import { CORE_POINT, FIRST_GOLD, cellAt, pointAt } from '../src/world/map';
 import { finalCheckpoint } from './support/campaign';
+import packageInfo from '../package.json' with { type: 'json' };
 
 test.beforeEach(async ({ page }) => {
   if (process.env.CI && !process.env.DUNGEON_PREVIEW_URL) {
     // The GitHub-hosted browser draws with SwiftShader. Exercise gameplay without postprocessing.
-    await page.addInitScript(({ key, settings }) => {
-      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify({ version: 1, data: settings }));
-    }, { key: STORAGE_KEYS.settings, settings: { ...DEFAULT_SETTINGS, quality: 'low' } });
+    await page.addInitScript(({ key, settings, schema }) => {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify({ version: schema, data: settings }));
+    }, { key: STORAGE_KEYS.settings, settings: { ...DEFAULT_SETTINGS, quality: 'low' }, schema: SAVE_VERSION });
   }
 });
 
@@ -21,6 +24,14 @@ const newGame = (page: Page) => page.getByRole('button', { name: /ニューゲ�
 const confirmNew = (page: Page) => page.getByRole('button', { name: 'ダンジョンへ' });
 const waveButton = (page: Page) => page.getByRole('button', { name: 'ウェーブ開始' });
 const speedButton = (page: Page) => page.locator('button[data-action="speed"]');
+const claim = (page: Page) => page.getByRole('button', { name: '報酬を選ぶ' });
+const boonChoices = (page: Page) => page.locator('button[data-action="choose-boon"]');
+
+async function storeInitial(page: Page, key: string, data: unknown, schema = SAVE_VERSION) {
+  await page.addInitScript(({ key, data, schema }) => {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify({ version: schema, data }));
+  }, { key, data, schema });
+}
 
 async function enter(page: Page, seed = '817') {
   await expect(gameTitle(page)).toBeVisible();
@@ -93,6 +104,7 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   const document = await page.goto('./', { waitUntil: 'networkidle' });
   expect(document?.ok()).toBe(true);
   await expect(gameTitle(page)).toBeVisible();
+  await expect(page.locator('.title-meta')).toContainText('v' + packageInfo.version);
   await expect(page.locator('#render-error')).toBeHidden();
   await expect(page.getByRole('button', { name: /つづきから/ })).toBeDisabled();
   await screenshot(page, info, 'title');
@@ -106,6 +118,7 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await tile(page, gold.x, gold.z, true);
   await expect(page.locator('#stat-gold')).toHaveText(String(RULES.startingGold + RULES.goldVein));
   await expect(page.locator('#event-list')).toContainText('金鉱脈を採掘');
+  await expect(page.locator('#label-placement')).toHaveText('召喚室の候補');
 
   await page.keyboard.press('4');
   await tile(page, CORE_POINT.x, CORE_POINT.z);
@@ -132,6 +145,12 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await expect(page.locator('#wave-index')).toHaveText('WAVE 02', { timeout: 75_000 });
   await expect(page.locator('#event-list')).toContainText('第1波を防衛');
   const survivors = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).data.monsters.length, STORAGE_KEYS.checkpoint);
+  await expect(waveButton(page)).toBeHidden();
+  await claim(page).click();
+  await expect(boonChoices(page)).toHaveCount(3);
+  const offer = await boonChoices(page).evaluateAll(buttons => buttons.map(button => button.getAttribute('data-value')));
+  await screenshot(page, info, 'boons');
+  await page.getByRole('button', { name: 'あとで選ぶ' }).click();
 
   const label = page.locator('#label-core');
   const startingPosition = await label.getAttribute('style');
@@ -155,22 +174,28 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await expect.poll(() => label.getAttribute('style')).not.toBe(beforeZoom);
 
   await page.setViewportSize({ width: 1152, height: 720 });
-  await expect(waveButton(page)).toBeInViewport();
+  await expect(claim(page)).toBeInViewport();
   await expect(page.getByRole('group', { name: 'ダンジョンツール' })).toBeInViewport();
   await page.reload();
   await page.getByRole('button', { name: /つづきから/ }).click();
   await expect(page.locator('#wave-index')).toHaveText('WAVE 02');
   await expect(page.locator('#event-list')).toContainText('準備フェーズの記録を復元');
+  await claim(page).click();
+  await expect(boonChoices(page)).toHaveCount(3);
+  const restored = await boonChoices(page).evaluateAll(buttons => buttons.map(button => button.getAttribute('data-value')));
+  expect(restored).toEqual(offer);
+  await boonChoices(page).first().click();
+  await expect(waveButton(page)).toBeVisible();
+  await expect(claim(page)).toBeHidden();
   await page.keyboard.press('9');
   await expect(page.locator('#action-tray')).toContainText(`魔物 ${survivors} / 4`);
   expect(errors).toEqual([]);
 });
 
-test('発展したダンジョンで最後の勇者を撃破し、リザルトを記録する', async ({ page }, info) => {
+test('最後の勇者を撃破し、保存した拠点で第11波に挑む', async ({ page }, info) => {
   const errors = watchErrors(page);
   const checkpoint = finalCheckpoint();
-  await page.addInitScript(({ key, data }) => localStorage.setItem(key, JSON.stringify({ version: 1, data })),
-    { key: STORAGE_KEYS.checkpoint, data: checkpoint });
+  await storeInitial(page, STORAGE_KEYS.checkpoint, checkpoint);
   await page.goto('./');
   await page.getByRole('button', { name: /つづきから/ }).click();
   await expect(page.locator('#wave-index')).toHaveText('WAVE 10');
@@ -181,9 +206,109 @@ test('発展したダンジョンで最後の勇者を撃破し、リザルト�
   await expect(page.getByRole('heading', { name: 'ダンジョン防衛成功' })).toBeVisible({ timeout: 110_000 });
   await expect(page.getByText('最終スコア', { exact: true })).toBeVisible();
   const record = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.archive);
-  expect(record.data.last).toMatchObject({ victory: true, wave: 10, seed: 817 });
+  expect(record.data.last).toMatchObject({ victory: true, wave: 10, seed: 817, mode: 'campaign', difficulty: 'normal' });
   expect(record.data.last.defeated).toBeGreaterThan(75);
+  await page.reload();
+  const continueGame = page.getByRole('button', { name: /つづきから/ });
+  await expect(continueGame).toContainText('勇者撃破');
+  await continueGame.click();
+  await page.getByRole('button', { name: '深層防衛へ進む' }).click();
+  await expect(page.locator('#wave-index')).toHaveText('WAVE 11');
+  await expect(page.locator('#difficulty-badge')).toContainText('深層防衛');
+  const deep = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.checkpoint);
+  expect(deep).toMatchObject({ version: SAVE_VERSION, data: { mode: 'endless', wave: 10, pendingBoon: true, seed: 817 } });
+  expect(deep.data.buildings).toEqual(checkpoint.buildings.map(building => expect.objectContaining({ kind: building.kind, level: building.level, cell: building.cell })));
+  await claim(page).click();
+  await boonChoices(page).first().click();
+  await waveButton(page).click();
+  await expect(page.locator('#phase-label')).toHaveText('防衛中');
+  await expect(page.locator('#wave-hint')).toContainText('/ 12 体');
   expect(errors).toEqual([]);
+});
+
+test('入門で補助施設とスライムを使い、ミニマップ移動とPNG撮影ができる', async ({ page }, info) => {
+  const errors = watchErrors(page);
+  await page.goto('./');
+  await newGame(page).click();
+  await page.getByRole('radio', { name: '入門' }).check();
+  await expect(page.locator('#difficulty-description')).toContainText('資源を多く');
+  await page.getByLabel('マップシード').fill('817');
+  await confirmNew(page).click();
+  await expect(page.locator('#stat-gold')).toHaveText(String(DIFFICULTIES.story.gold));
+  await expect(page.locator('#difficulty-badge')).toHaveText('入門');
+
+  await page.keyboard.press('4');
+  await tile(page, 10, 13);
+  await page.keyboard.press('KeyB');
+  await page.getByRole('button', { name: /訓練室/ }).click();
+  await tile(page, 11, 13);
+  await page.getByRole('button', { name: /回復室/ }).click();
+  await tile(page, 13, 14);
+  await expect(page.locator('#event-list')).toContainText('回復室を建設');
+  await expect(page.locator('#event-list')).toContainText('訓練室を建設');
+  await page.keyboard.press('9');
+  await page.getByRole('button', { name: /スライム/ }).click();
+  await expect(page.locator('#event-list')).toContainText('スライムを召喚');
+  await page.keyboard.press('Escape');
+  await screenshot(page, info, 'support');
+
+  await page.keyboard.press('KeyM');
+  await expect(page.locator('#minimap-navigate')).toBeHidden();
+  await page.keyboard.press('KeyM');
+  const minimap = page.getByRole('button', { name: 'ミニマップで視点を移動' });
+  await expect(minimap).toBeVisible();
+  const coreLabel = page.locator('#label-core');
+  const initial = await coreLabel.getAttribute('style');
+  await minimap.click({ position: { x: 25, y: 9 } });
+  await expect.poll(() => coreLabel.getAttribute('style')).not.toBe(initial);
+  await page.keyboard.press('KeyF');
+
+  const pending = page.waitForEvent('download');
+  await page.keyboard.press('KeyP');
+  const screenshotFile = await pending;
+  expect(screenshotFile.suggestedFilename()).toBe('dungeon-core-817-wave-1.png');
+  const bytes = await readFile((await screenshotFile.path())!);
+  expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  const distinct = await page.evaluate(async encoded => {
+    const blob = await (await fetch('data:image/png;base64,' + encoded)).blob();
+    const img = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 24;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const pixels = ctx.getImageData(0, 0, 24, 24).data;
+    const colors = new Set<string>();
+    for (let i = 0; i < pixels.length; i += 4) colors.add(`${pixels[i] >> 4}/${pixels[i + 1] >> 4}/${pixels[i + 2] >> 4}`);
+    img.close();
+    return colors.size;
+  }, bytes.toString('base64'));
+  expect(distinct).toBeGreaterThan(6);
+
+  await page.getByRole('button', { name: 'メニュー' }).click();
+  await page.getByRole('button', { name: '設定', exact: true }).click();
+  await page.getByRole('checkbox', { name: '環境音' }).uncheck();
+  const settings = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).data, STORAGE_KEYS.settings);
+  expect(settings.ambience).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('v1.0 のセーブと遠征記録を標準難易度へ引き継ぐ', async ({ page }) => {
+  const old: Record<string, unknown> = { ...newCheckpoint(706), wave: 4, coreHp: 238, gold: 437 };
+  for (const key of ['difficulty', 'mode', 'boons', 'pendingBoon']) delete old[key];
+  const best = { wave: 10, victory: true, seed: 706, score: 13590, defeated: 86, mined: 12, built: 17, elapsed: 600 };
+  await storeInitial(page, STORAGE_KEYS.checkpoint, old, 1);
+  await storeInitial(page, STORAGE_KEYS.archive, { last: best, best }, 1);
+  await page.goto('./');
+  await page.getByRole('button', { name: '遠征記録' }).click();
+  await expect(page.getByRole('row', { name: /標準 クリア/ })).toContainText('13,590');
+  await expect(page.locator('.award-list li.is-earned').filter({ hasText: '勇者を退けし者' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: '閉じる', exact: true }).last().click();
+  await page.getByRole('button', { name: /つづきから/ }).click();
+  await expect(page.locator('#wave-index')).toHaveText('WAVE 05');
+  await expect(page.locator('#stat-core')).toHaveText('238');
+  await expect(page.locator('#stat-gold')).toHaveText('437');
+  const updated = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.checkpoint);
+  expect(updated).toMatchObject({ version: SAVE_VERSION, data: { seed: 706, wave: 4, difficulty: 'normal', pendingBoon: false } });
 });
 
 test('コア崩壊後の再挑戦とセーブ上書きの確認', async ({ page }) => {

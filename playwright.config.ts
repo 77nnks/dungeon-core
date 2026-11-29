@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 const local = 'http://127.0.0.1:4173/dungeon-core/';
 const deployed = process.env.DUNGEON_PREVIEW_URL;
+const hardware = process.env.DUNGEON_HARDWARE === '1';
 
 export default defineConfig({
   testDir: './tests',
@@ -13,9 +14,10 @@ export default defineConfig({
   use: {
     baseURL: deployed ?? local,
     browserName: 'chromium',
+    channel: hardware ? 'chrome' : undefined,
     viewport: { width: 1440, height: 900 },
     launchOptions: {
-      args: process.env.DUNGEON_HARDWARE === '1' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+      args: hardware ? ['--enable-gpu'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
     },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
