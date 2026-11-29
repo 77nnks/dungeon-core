@@ -162,7 +162,9 @@ function shell() {
             <button type="button" id="minimap-navigate" class="minimap-navigate" data-action="map-focus" aria-label="ミニマップで視点を移動" aria-describedby="minimap-help">
               <canvas id="minimap-canvas" aria-hidden="true"></canvas>
             </button>
-            <div class="minimap-legend"><span class="legend-route">侵入経路</span><span class="legend-core">コア</span><span class="legend-ally">魔物</span><span class="legend-enemy">冒険者</span>
+            <div class="minimap-legend"><span class="legend-route" id="route-length" title="侵入口からコアまでの距離"></span>
+              <span class="legend-shortcut" id="legend-shortcut" hidden>近道候補</span><span class="legend-core">コア</span>
+              <span class="legend-ally">魔物</span><span class="legend-enemy">冒険者</span>
               <small id="minimap-help">クリックで視点移動</small></div>
           </div>
         </aside>
@@ -281,14 +283,21 @@ export class Dashboard {
     const toggleLabel = toggle.querySelector('span')!;
     const label = view.minimap ? 'たたむ' : '開く';
     if (toggleLabel.textContent !== label) toggleLabel.textContent = label;
-    if (view.minimap) this.minimap.draw(game, view.selected, camera);
+    if (view.minimap) {
+      const shortcuts = view.tool === 'mine' ? game.miningShortcuts : [];
+      this.text('route-length', `経路 ${game.route.length - 1}マス`);
+      this.get('legend-shortcut').hidden = shortcuts.length === 0;
+      this.minimap.draw(game, view.selected, camera, shortcuts);
+    }
     if (!this.get('notice').hidden && performance.now() > this.noticeUntil) this.get('notice').hidden = true;
   }
 
-  toolFeedback(check?: Check) {
+  toolFeedback(check?: Check, distanceSaved = 0) {
     const node = this.root.querySelector<HTMLElement>('#tool-feedback');
     if (!node) return;
-    const text = check ? check.ok ? 'クリックで実行' : check.message : 'マップ上でタイルを選択';
+    let text = 'マップ上でタイルを選択';
+    if (check) text = check.ok ? 'クリックで実行' : check.message;
+    if (distanceSaved > 0) text = `掘ると侵入経路が ${distanceSaved} マス短くなります`;
     if (text !== node.textContent) node.textContent = text;
     node.classList.toggle('is-invalid', check?.ok === false);
     node.classList.toggle('is-valid', check?.ok === true);
@@ -346,7 +355,7 @@ export class Dashboard {
       ${difficultyPicker(difficulty)}
       <label class="setting-label" for="map-seed">マップシード</label>
       <input id="map-seed" inputmode="numeric" autocomplete="off" pattern="[0-9]*" maxlength="10" placeholder="空欄でランダム生成" value="${seed ?? ''}" />
-      <p class="setting-help">同じシードから同じ鉱脈配置を生成できます。</p>
+      <p class="setting-help">同じシードで初期通路と鉱脈の配置を再現できます。</p>
       <p class="dialog-warning" id="seed-error" hidden>0〜4294967295 の整数を入力してください。</p>${warning}`,
     action('close', '戻る') + action('confirm-new', icon('play') + 'ダンジョンへ', 'button-primary'));
   }
@@ -379,7 +388,7 @@ export class Dashboard {
   showHelp() {
     this.showModal('help', '遊び方', `
       <ol class="help-steps">
-        <li><strong>採掘</strong><span>採掘ツールを選び、床に接した岩盤や鉱脈をクリックします。</span></li>
+        <li><strong>採掘</strong><span>床に接した岩盤や鉱脈を掘ります。ミニマップで近道候補を探し、該当する岩にカーソルを合わせると、掘ったときに経路が何マス短くなるかを確認できます。</span></li>
         <li><strong>建設と召喚</strong><span>召喚室を建て、召喚メニューから魔物を編成します。魔力砲台と罠で侵入路を守り、「防衛地点」で魔物の待機場所を指定します。</span></li>
         <li><strong>10ウェーブを防衛</strong><span>戦闘は自動で進みます。追加召喚と魔法で支援し、各ウェーブの報酬を選んで次へ。勇者を倒すと、同じ拠点で深層防衛に挑めます。</span></li>
       </ol><div class="help-keys">
@@ -534,7 +543,7 @@ export class Dashboard {
         label = `${game.spellCost(active)} MANA · 再使用 ${Number(game.spellCooldown(active).toFixed(1))}秒`;
       } else {
         label = active === 'mine' ? '開拓' : '魔物の指示';
-        detail = active === 'mine' ? '開拓済みの床に接した岩盤や鉱脈をクリックして掘ります。' : '味方が集まる床を指定します。魔物は周辺で敵を見つけると迎撃します。';
+        detail = active === 'mine' ? '床に接した岩盤や鉱脈をクリックして掘ります。近道候補はミニマップに表示されます。' : '味方が集まる床を指定します。魔物は周辺で敵を見つけると迎撃します。';
       }
       node.innerHTML = `<p class="object-label">${label}</p><h2>${icon(active)}${toolName(active)}</h2><p>${detail}</p><p class="tool-feedback" id="tool-feedback">マップ上でタイルを選択</p>`;
       return;
@@ -609,8 +618,8 @@ export class Dashboard {
     const step = !state.stats.mined ? 0 : game.capacity === 0 ? 1 : state.monsters.length === 0 ? 2
       : state.buildings.some(building => building.kind === 'turret') ? 4 : 3;
     const pads = step === 1 ? [cellAt(10, 13), cellAt(10, 14), cellAt(11, 14)]
-      : step === 3 ? [cellAt(12, 11), cellAt(11, 11), cellAt(13, 11)] : [];
-    const target = pads.find(cell => state.map[cell] === 'floor' && !game.buildingAt(cell));
+      : step === 3 ? [game.route.at(-3), game.route.at(-4), game.route.at(-2)] : [];
+    const target = pads.find(cell => cell !== undefined && state.map[cell] === 'floor' && !game.buildingAt(cell));
     this.guideCell = step === 0 ? FIRST_GOLD : target ?? null;
     const guideKey = step + ':' + this.guideCell;
     if (guideKey === this.guideKey) return;

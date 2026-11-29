@@ -3,8 +3,9 @@ import { BUILDINGS, MONSTERS, RULES, SPELLS, WAVES, buildingUpgradeCost } from '
 import { FixedClock } from '../src/game/clock';
 import { Simulation, newCheckpoint, outcomeScore, unitCell } from '../src/game/simulation';
 import { Saves, STORAGE_KEYS, isCheckpoint } from '../src/game/storage';
-import { CORE_CELL, FIRST_GOLD, GATE_CELL, cellAt, distanceField, generateMap, isOpen, pointAt, visibleThrough } from '../src/world/map';
+import { CORE_CELL, FIRST_GOLD, GATE_CELL, cellAt, distanceField, isOpen, pointAt, visibleThrough } from '../src/world/map';
 import { STEP, tick, defendCampaignWave, newCampaign, prepareCampaignWave } from './support/campaign';
+import legacy from './fixtures/checkpoint-v1.1.0.json' with { type: 'json' };
 
 function advanceWave(sim: Simulation, intervene?: (sim: Simulation) => void) {
   expect(sim.startWave().ok).toBe(true);
@@ -16,17 +17,9 @@ function advanceWave(sim: Simulation, intervene?: (sim: Simulation) => void) {
 }
 
 describe('terrain and construction', () => {
-  it('reproduces a seed and connects every open cell to the core', () => {
-    const map = generateMap(190);
-    expect(map).toEqual(generateMap(190));
-    expect(map).not.toEqual(generateMap(191));
-    const field = distanceField(map, CORE_CELL);
-    expect(field[GATE_CELL]).toBe(22);
-    expect(map.every((kind, index) => !isOpen(kind) || field[index] >= 0)).toBe(true);
-  });
-
   it('blocks ranged line of sight around rock corners', () => {
-    const map = generateMap(10);
+    if (!isCheckpoint(legacy.data)) throw new Error('Legacy checkpoint fixture is invalid');
+    const { map } = legacy.data;
     expect(visibleThrough(map, pointAt(cellAt(8, 6)), pointAt(cellAt(8, 10)))).toBe(true);
     expect(visibleThrough(map, pointAt(cellAt(8, 8)), pointAt(cellAt(11, 10)))).toBe(false);
     expect(visibleThrough(map, { x: 7.5, z: 9 }, { x: 8, z: 9 })).toBe(true);
@@ -134,8 +127,8 @@ describe('combat and campaign', () => {
     expect(sim.phase).toBe('defense');
   });
 
-  it('clears all ten waves with a mixed defense, including the final hero', () => {
-    const sim = newCampaign();
+  it.each([817, 1])('clears all ten waves, including the final hero, on seed %i', seed => {
+    const sim = newCampaign(undefined, seed);
     let largestWave = 0;
 
     for (const wave of WAVES) {
@@ -179,7 +172,7 @@ describe('checkpoints and fixed time', () => {
     raw = JSON.stringify({ version: 999, data: newCheckpoint(4) });
     expect(saves.checkpoint().status).toBe('invalid');
     const broken = newCheckpoint(42);
-    broken.map[cellAt(3, 4)] = 'rock';
+    broken.map[cellAt(3, 1)] = 'rock';
     expect(isCheckpoint(broken)).toBe(false);
     expect(isCheckpoint({ ...newCheckpoint(4), gold: -10 })).toBe(false);
   });

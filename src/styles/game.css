@@ -357,6 +357,7 @@ p, h1, h2, h3 { margin: 0; }
 .minimap-legend span { display: flex; align-items: center; gap: 6px; }
 .minimap-legend span::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--purple); transform: rotate(45deg); }
 .minimap-legend .legend-route::before { width: 9px; height: 1px; transform: none; background: var(--gold); }
+.minimap-legend .legend-shortcut::before { border: 1px solid #9de3ef; background: transparent; transform: none; }
 .minimap-legend .legend-ally::before { border-radius: 50%; background: var(--mint); transform: none; }
 .minimap-legend .legend-enemy::before { background: #ff9c90; }
 .minimap-legend small { margin-top: 2px; color: var(--subtle); font-size: 9px; }

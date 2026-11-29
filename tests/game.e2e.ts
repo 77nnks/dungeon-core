@@ -3,11 +3,13 @@ import type { Page, TestInfo } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { Vector3 } from 'three';
 import { BUILDINGS, DIFFICULTIES, RULES } from '../src/config';
-import { newCheckpoint } from '../src/game/simulation';
+import { Simulation, newCheckpoint } from '../src/game/simulation';
+import type { Checkpoint } from '../src/game/simulation';
 import { DEFAULT_SETTINGS, SAVE_VERSION, STORAGE_KEYS } from '../src/game/storage';
 import { startingCamera } from '../src/render/camera';
-import { CORE_POINT, FIRST_GOLD, cellAt, pointAt } from '../src/world/map';
+import { CORE_POINT, FIRST_GOLD, cellAt, isOpen, pointAt } from '../src/world/map';
 import { finalCheckpoint } from './support/campaign';
+import oldCheckpoint from './fixtures/checkpoint-v1.1.0.json' with { type: 'json' };
 import packageInfo from '../package.json' with { type: 'json' };
 
 test.beforeEach(async ({ page }) => {
@@ -33,6 +35,10 @@ async function storeInitial(page: Page, key: string, data: unknown, schema = SAV
   }, { key, data, schema });
 }
 
+async function readCheckpoint(page: Page): Promise<{ version: number; data: Checkpoint }> {
+  return page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.checkpoint);
+}
+
 async function enter(page: Page, seed = '817') {
   await expect(gameTitle(page)).toBeVisible();
   await newGame(page).click();
@@ -55,7 +61,7 @@ function screenPoint(page: Page, x: number, y: number, z: number) {
   return { x: (ndc.x + 1) * viewport.width / 2, y: (1 - ndc.y) * viewport.height / 2 };
 }
 
-async function tile(page: Page, x: number, z: number, raised = false) {
+async function aimTile(page: Page, x: number, z: number, raised = false) {
   const desired = String(cellAt(x, z));
   const canvas = page.locator('#dungeon');
   const heights = raised ? [0.96, 0.84, 1.16, 0.65, 1.32] : [0.048, 0.20, 0.36];
@@ -67,10 +73,14 @@ async function tile(page: Page, x: number, z: number, raised = false) {
     } catch {
       continue;
     }
-    await page.mouse.click(target.x, target.y);
-    return;
+    return target;
   }
   throw new Error('Could not point at dungeon tile ' + x + ',' + z + '. Hovered: ' + await canvas.getAttribute('data-cell'));
+}
+
+async function tile(page: Page, x: number, z: number, raised = false) {
+  const target = await aimTile(page, x, z, raised);
+  await page.mouse.click(target.x, target.y);
 }
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
@@ -126,7 +136,8 @@ test('@public タイトルから採掘、建設、召喚、戦闘、セーブ再
   await tile(page, 10, 13);
   await expect(page.locator('#stat-gold')).toHaveText(String(RULES.startingGold + RULES.goldVein - BUILDINGS.altar.cost));
   await page.keyboard.press('7');
-  await tile(page, 12, 11);
+  const guard = pointAt(newCheckpoint(817).guard);
+  await tile(page, guard.x, guard.z);
   await expect(page.locator('#event-list')).toContainText('魔力砲台を建設');
   await page.keyboard.press('9');
   await page.getByRole('button', { name: /スケルトン/ }).click();
@@ -292,8 +303,69 @@ test('入門で補助施設とスライムを使い、ミニマップ移動とPN
   expect(errors).toEqual([]);
 });
 
-test('v1.0 のセーブと遠征記録を標準難易度へ引き継ぐ', async ({ page }) => {
-  const old: Record<string, unknown> = { ...newCheckpoint(706), wave: 4, coreHp: 238, gold: 437 };
+test('@public シードで通路が変わり、表示された近道を掘って保存できる', async ({ page }, info) => {
+  const errors = watchErrors(page);
+  await page.goto('./');
+  await enter(page, '1');
+  const otherLayout = (await readCheckpoint(page)).data.map.map(isOpen);
+  await page.reload();
+  await enter(page);
+  const starting = new Simulation((await readCheckpoint(page)).data);
+  expect(starting.state.map.map(isOpen)).not.toEqual(otherLayout);
+
+  const shortcut = cellAt(9, 8);
+  expect(starting.miningShortcuts).toContain(shortcut);
+  const original = starting.route.length - 1;
+  const gain = starting.miningRouteGain(shortcut);
+  await expect(page.locator('#route-length')).toHaveText('経路 ' + original + 'マス');
+  await page.keyboard.press('1');
+  await expect(page.locator('#legend-shortcut')).toBeVisible();
+  const { x, z } = pointAt(shortcut);
+  const target = await aimTile(page, x, z, true);
+  await expect(page.locator('#tool-feedback')).toHaveText('掘ると侵入経路が ' + gain + ' マス短くなります');
+  await screenshot(page, info, 'shortcuts');
+  await page.mouse.click(target.x, target.y);
+  const shortened = '経路 ' + (original - gain) + 'マス';
+  await expect(page.locator('#route-length')).toHaveText(shortened);
+  expect((await readCheckpoint(page)).data.map[shortcut]).toBe('floor');
+  await page.keyboard.press('5');
+  await tile(page, x, z);
+  await expect(page.locator('#event-list')).toContainText('スパイクトラップを建設');
+  expect((await readCheckpoint(page)).data.buildings).toContainEqual(expect.objectContaining({ cell: shortcut, kind: 'spike' }));
+  await expect(page.locator('#route-length')).toHaveText(shortened);
+
+  await page.reload();
+  await page.getByRole('button', { name: /つづきから/ }).click();
+  await expect(page.locator('#route-length')).toHaveText(shortened);
+  expect((await readCheckpoint(page)).data.map[shortcut]).toBe('floor');
+  expect(errors).toEqual([]);
+});
+
+test('@public v1.1 の公開版で保存した通路と報酬待ちを引き継ぐ', async ({ page }) => {
+  const errors = watchErrors(page);
+  const { data: prior, version } = oldCheckpoint;
+  await storeInitial(page, STORAGE_KEYS.checkpoint, prior, version);
+  await page.goto('./');
+  await page.getByRole('button', { name: /つづきから/ }).click();
+  await expect(page.locator('#wave-index')).toHaveText('WAVE 02');
+  await expect(page.locator('#route-length')).toHaveText('経路 22マス');
+  const saved = await readCheckpoint(page);
+  expect(saved).toMatchObject({ version, data: { seed: prior.seed, guard: prior.guard, pendingBoon: true } });
+  expect(saved.data.map).toEqual(prior.map);
+  expect(saved.data.buildings).toEqual(prior.buildings);
+  expect(saved.data.monsters.map(unit => unit.kind)).toEqual(prior.monsters.map(unit => unit.kind));
+  await claim(page).click();
+  await expect(boonChoices(page)).toHaveCount(3);
+  await boonChoices(page).first().click();
+  await expect(waveButton(page)).toBeVisible();
+  const afterReward = await readCheckpoint(page);
+  expect(afterReward.data.pendingBoon).toBe(false);
+  expect(afterReward.data.map).toEqual(prior.map);
+  expect(errors).toEqual([]);
+});
+
+test('@public v1.0 のセーブと遠征記録を標準難易度へ引き継ぐ', async ({ page }) => {
+  const old: Record<string, unknown> = { ...oldCheckpoint.data, wave: 4, coreHp: 238, gold: 437 };
   for (const key of ['difficulty', 'mode', 'boons', 'pendingBoon']) delete old[key];
   const best = { wave: 10, victory: true, seed: 706, score: 13590, defeated: 86, mined: 12, built: 17, elapsed: 600 };
   await storeInitial(page, STORAGE_KEYS.checkpoint, old, 1);
@@ -309,6 +381,8 @@ test('v1.0 のセーブと遠征記録を標準難易度へ引き継ぐ', async 
   await expect(page.locator('#stat-gold')).toHaveText('437');
   const updated = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), STORAGE_KEYS.checkpoint);
   expect(updated).toMatchObject({ version: SAVE_VERSION, data: { seed: 706, wave: 4, difficulty: 'normal', pendingBoon: false } });
+  expect(updated.data.map).toEqual(oldCheckpoint.data.map);
+  await expect(page.locator('#route-length')).toHaveText('経路 22マス');
 });
 
 test('コア崩壊後の再挑戦とセーブ上書きの確認', async ({ page }) => {
