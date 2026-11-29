@@ -24,7 +24,7 @@ export class Minimap {
     return x >= 0 && x < SIZE && z >= 0 && z < SIZE ? cellAt(x, z) : null;
   }
 
-  draw(game: Simulation, selected: number | null, camera: number | null) {
+  draw(game: Simulation, selected: number | null, camera: number | null, shortcuts: readonly number[]) {
     const ctx = this.context;
     if (!ctx) return;
     if (this.game !== game || this.revision !== game.mapRevision) {
@@ -34,6 +34,7 @@ export class Minimap {
     }
     ctx.drawImage(this.ground, 0, 0);
 
+    for (const cell of shortcuts) this.frame(cell, '#9de3ef', 1.6);
     for (const building of game.state.buildings) {
       const at = pointAt(building.cell);
       ctx.fillStyle = BUILDINGS[building.kind].color;

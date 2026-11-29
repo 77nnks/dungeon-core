@@ -1,0 +1,93 @@
+{
+  "version": 2,
+  "data": {
+    "seed": 706,
+    "difficulty": "normal",
+    "mode": "campaign",
+    "boons": [],
+    "pendingBoon": true,
+    "map": [
+      "mana", "gold", "rock", "gate", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "mana", "rock", "mana", "rock", "mana", "rock", "rock", "rock", "rock", "gold", "rock",
+      "rock", "rock", "floor", "floor", "floor", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "rock", "rock",
+      "rock", "rock", "floor", "floor", "floor", "rock", "rock", "rock", "mana", "gold", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "rock", "rock",
+      "rock", "gold", "gold", "floor", "mana", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "mana", "rock", "rock", "rock",
+      "rock", "rock", "rock", "floor", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "mana", "rock", "rock", "rock", "rock",
+      "rock", "rock", "rock", "floor", "mana", "floor", "floor", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "mana", "rock", "gold", "rock", "rock", "rock",
+      "rock", "mana", "rock", "floor", "floor", "floor", "floor", "floor", "floor", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "rock",
+      "rock", "mana", "rock", "gold", "rock", "gold", "rock", "mana", "floor", "rock", "rock", "rock", "mana", "rock", "rock", "mana", "rock", "rock", "gold", "rock", "gold", "rock", "rock", "rock",
+      "rock", "rock", "rock", "rock", "rock", "rock", "rock", "floor", "floor", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock",
+      "rock", "rock", "rock", "rock", "rock", "rock", "rock", "floor", "floor", "gold", "mana", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "mana", "rock", "mana", "rock",
+      "gold", "rock", "gold", "gold", "rock", "gold", "gold", "gold", "floor", "floor", "floor", "floor", "floor", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock",
+      "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "floor", "floor", "floor", "floor", "floor", "floor", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "mana",
+      "rock", "mana", "rock", "mana", "rock", "gold", "rock", "rock", "rock", "floor", "floor", "floor", "floor", "floor", "floor", "floor", "gold", "rock", "rock", "rock", "rock", "rock", "gold", "rock",
+      "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "floor", "floor", "floor", "core", "floor", "floor", "floor", "rock", "rock", "gold", "rock", "rock", "rock", "rock", "rock",
+      "rock", "rock", "rock", "gold", "gold", "mana", "mana", "rock", "rock", "floor", "floor", "floor", "floor", "floor", "floor", "floor", "rock", "rock", "gold", "rock", "rock", "mana", "rock", "rock",
+      "mana", "rock", "rock", "rock", "gold", "rock", "mana", "rock", "mana", "floor", "floor", "floor", "floor", "floor", "floor", "floor", "rock", "rock", "gold", "rock", "rock", "mana", "rock", "mana",
+      "rock", "rock", "rock", "gold", "rock", "mana", "gold", "rock", "rock", "rock", "floor", "floor", "floor", "floor", "floor", "mana", "rock", "rock", "rock", "rock", "mana", "gold", "gold", "rock",
+      "rock", "mana", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "floor", "floor", "floor", "rock", "gold", "gold", "gold", "mana", "rock", "gold", "gold", "gold", "rock",
+      "rock", "gold", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "mana", "gold", "rock", "rock", "mana", "rock", "mana",
+      "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock",
+      "mana", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "gold", "mana",
+      "mana", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "mana", "rock", "rock", "rock", "rock", "rock", "rock",
+      "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "mana", "rock", "rock", "rock", "mana", "rock", "rock", "mana", "mana", "mana", "gold", "mana", "rock", "rock", "rock",
+      "gold", "rock", "mana", "mana", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "gold", "rock", "rock", "rock", "rock", "rock", "rock", "rock", "gold", "rock", "rock", "rock", "rock"
+    ],
+    "buildings": [
+      {
+        "cell": 322,
+        "kind": "altar",
+        "level": 1,
+        "cooldown": 0
+      },
+      {
+        "cell": 276,
+        "kind": "turret",
+        "level": 1,
+        "cooldown": 0
+      }
+    ],
+    "monsters": [
+      {
+        "x": 8,
+        "z": 10,
+        "id": 1,
+        "cell": 248,
+        "nextCell": null,
+        "hp": 128,
+        "maxHp": 128,
+        "cooldown": 0.21000000000000027,
+        "team": "monster",
+        "kind": "skeleton"
+      },
+      {
+        "x": 8.025000000000007,
+        "z": 10,
+        "id": 2,
+        "cell": 249,
+        "nextCell": 248,
+        "hp": 72,
+        "maxHp": 72,
+        "cooldown": 0.7583333333333334,
+        "team": "monster",
+        "kind": "goblin"
+      }
+    ],
+    "gold": 209,
+    "mana": 102.7999999999987,
+    "coreHp": 460,
+    "guard": 276,
+    "wave": 1,
+    "nextUnitId": 6,
+    "remainingYield": 37.958333333333336,
+    "spells": {
+      "burst": 0,
+      "regen": 0
+    },
+    "stats": {
+      "defeated": 3,
+      "mined": 1,
+      "built": 2,
+      "elapsed": 18.999999999999993
+    }
+  }
+}

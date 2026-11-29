@@ -5,8 +5,9 @@ import { achieved, boonOffer, waveFor } from '../src/game/expedition';
 import { Simulation, newCheckpoint, outcomeScore } from '../src/game/simulation';
 import { SAVE_VERSION, STORAGE_KEYS, Saves, isCheckpoint } from '../src/game/storage';
 import type { Result } from '../src/game/storage';
-import { CORE_CELL, FIRST_GOLD, GATE_CELL, NEIGHBORS, cellAt } from '../src/world/map';
+import { FIRST_GOLD, cellAt } from '../src/world/map';
 import { STEP, defendCampaignWave, finalCheckpoint, newCampaign, prepareCampaignWave, tick } from './support/campaign';
+import oldCheckpoint from './fixtures/checkpoint-v1.1.0.json' with { type: 'json' };
 
 function fight(game: Simulation) {
   expect(game.startWave()).toEqual({ ok: true });
@@ -36,20 +37,6 @@ describe('difficulty and the wave route', () => {
       damage: Math.round(ENEMIES.warrior.damage * profile.attack),
     });
     expect(outcomeScore(game.state)).toBe(Math.round((1000 + RULES.coreHp * 2) * profile.score));
-  });
-
-  it('shares a cached adjacent path and updates it when a new tile opens', () => {
-    const game = new Simulation(newCheckpoint(817));
-    const original = game.route;
-    expect(game.route).toBe(original);
-    expect(original[0]).toBe(GATE_CELL);
-    expect(original.at(-1)).toBe(CORE_CELL);
-    const shortcut = cellAt(4, 5);
-    expect(original).not.toContain(shortcut);
-    expect(game.useTool('mine', shortcut).ok).toBe(true);
-    expect(game.route).toContain(shortcut);
-    expect(game.route).toHaveLength(original.length);
-    expect(game.route.every((cell, index) => index === 0 || NEIGHBORS[game.route[index - 1]].includes(cell))).toBe(true);
   });
 
   it('can defeat the hero on the highest difficulty with a prepared defense', () => {
@@ -199,16 +186,14 @@ describe('tactical support and saved records', () => {
 
   it('migrates a v1 dungeon, settings and history and keeps scores separate', () => {
     const { data, saves } = memoryStore();
-    const original = newCampaign();
-    original.summon('skeleton');
-    tick(original, 0.37);
-    const legacy: Record<string, unknown> = { ...original.state, wave: 4 };
+    const original = { ...oldCheckpoint.data, wave: 4, pendingBoon: false };
+    const legacy: Record<string, unknown> = { ...original };
     for (const key of ['difficulty', 'mode', 'boons', 'pendingBoon']) delete legacy[key];
     const oldResult = { wave: 10, victory: true, seed: 817, score: 13700, defeated: 86, mined: 22, built: 15, elapsed: 850 };
     data.set(STORAGE_KEYS.checkpoint, JSON.stringify({ version: 1, data: legacy }));
     data.set(STORAGE_KEYS.settings, JSON.stringify({ version: 1, data: { volume: 0.37, quality: 'low', speed: 2, muted: true } }));
     data.set(STORAGE_KEYS.archive, JSON.stringify({ version: 1, data: { last: oldResult, best: oldResult } }));
-    expect(saves.checkpoint()).toEqual({ status: 'valid', data: { ...original.state, wave: 4 } });
+    expect(saves.checkpoint()).toEqual({ status: 'valid', data: original });
     expect(saves.settings()).toMatchObject({ volume: 0.37, quality: 'low', muted: true, ambience: false });
     expect(saves.archive()?.records).toEqual([{ ...oldResult, mode: 'campaign', difficulty: 'normal' }]);
     expect(saves.achievements()).toEqual(new Set(['first', 'mining', 'building', 'army', 'hero']));

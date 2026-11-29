@@ -5,7 +5,7 @@ import {
 import type { Boon, BuildingKind, Difficulty, EnemyKind, ExpeditionMode, MonsterKind, PermanentBoon, SpellKind, Tool, Wave } from '../config';
 import {
   CORE_CELL, CORE_POINT, DEFAULT_GUARD, GATE_CELL, GATE_POINT, NEIGHBORS,
-  cellAt, distanceField, distanceSquared, generateMap, isCell, isOpen, pointAt, visibleThrough,
+  cellAt, distanceField, distanceSquared, generateMap, isCell, isOpen, pointAt, stepToward, traceRoute, visibleThrough,
 } from '../world/map';
 import type { Point, Terrain } from '../world/map';
 import { boonOffer, waveFor } from './expedition';
@@ -85,10 +85,12 @@ const where = ({ x, z }: Point): Point => ({ x, z });
 
 export function newCheckpoint(seed: number, difficulty: Difficulty = DEFAULT_DIFFICULTY): Checkpoint {
   const { gold, mana } = DIFFICULTIES[difficulty];
+  const map = generateMap(seed);
+  const route = traceRoute(distanceField(map, CORE_CELL), GATE_CELL);
   return {
     seed, difficulty, mode: 'campaign', boons: [], pendingBoon: false,
-    map: generateMap(seed), buildings: [], monsters: [], gold, mana,
-    coreHp: RULES.coreHp, guard: DEFAULT_GUARD, wave: 0, nextUnitId: 1,
+    map, buildings: [], monsters: [], gold, mana,
+    coreHp: RULES.coreHp, guard: route.at(-3) ?? DEFAULT_GUARD, wave: 0, nextUnitId: 1,
     remainingYield: RULES.preparationYieldSeconds, spells: { burst: 0, regen: 0 },
     stats: { defeated: 0, mined: 0, built: 0, elapsed: 0 },
   };
@@ -108,6 +110,7 @@ export class Simulation {
   private fields = new Map<number, Int16Array>();
   private readonly occupied: Map<number, Building>;
   private routeCells: number[] | undefined;
+  private shortcutCells: number[] | undefined;
   private waveCache: { number: number; data: Wave } | undefined;
   private incoming = 0;
   private spawnTimer = 0;
@@ -136,18 +139,29 @@ export class Simulation {
   }
 
   get route(): readonly number[] {
-    if (this.routeCells) return this.routeCells;
-    const field = this.field(CORE_CELL);
-    const cells = [GATE_CELL];
-    let cell = GATE_CELL;
-    while (field[cell] > 0) {
-      const next = this.nextStep(field, cell);
-      if (next === undefined) break;
-      cells.push(next);
-      cell = next;
+    return this.routeCells ??= traceRoute(this.field(CORE_CELL), GATE_CELL);
+  }
+
+  get miningShortcuts(): readonly number[] {
+    return this.shortcutCells ??= [...this.state.map.keys()].filter(cell => this.miningRouteGain(cell) > 0);
+  }
+
+  miningRouteGain(cell: number) {
+    if (!isCell(cell) || isOpen(this.state.map[cell])) return 0;
+    const toCore = this.field(CORE_CELL);
+    const distance = toCore[GATE_CELL];
+    const fromGate = this.field(GATE_CELL);
+    let gain = 0;
+    // A shorter route through the wall must enter and leave it by open neighbors.
+    for (const entry of NEIGHBORS[cell]) {
+      if (fromGate[entry] < 0) continue;
+      for (const exit of NEIGHBORS[cell]) {
+        if (exit !== entry && toCore[exit] >= 0) {
+          gain = Math.max(gain, distance - fromGate[entry] - 2 - toCore[exit]);
+        }
+      }
     }
-    this.routeCells = cells;
-    return cells;
+    return gain;
   }
 
   get enemyCount() {
@@ -260,6 +274,7 @@ export class Simulation {
       this.mapRevision += 1;
       this.fields.clear();
       this.routeCells = undefined;
+      this.shortcutCells = undefined;
       this.events.push({ type: 'mine', cell, terrain, amount });
     } else if (tool === 'guard') {
       this.state.guard = cell;
@@ -470,15 +485,11 @@ export class Simulation {
     return distances;
   }
 
-  private nextStep(distances: Int16Array, cell: number) {
-    return NEIGHBORS[cell].find(next => distances[next] === distances[cell] - 1);
-  }
-
   private travel(unit: Unit, goal: number, distance: number) {
     if (unit.nextCell === null) {
       const field = this.field(goal);
       if (field[unit.cell] <= 0) return;
-      const lower = this.nextStep(field, unit.cell);
+      const lower = stepToward(field, unit.cell);
       if (lower === undefined) return;
       unit.nextCell = lower;
     }

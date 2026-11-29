@@ -9,18 +9,19 @@ export function tick(game: Simulation, seconds: number) {
   for (let i = 0; i < Math.ceil(seconds * RULES.stepsPerSecond); i += 1) game.step(STEP);
 }
 
-export function newCampaign(difficulty?: Difficulty) {
-  const game = new Simulation(newCheckpoint(817, difficulty));
+export function newCampaign(difficulty?: Difficulty, seed = 817) {
+  const game = new Simulation(newCheckpoint(seed, difficulty));
   game.useTool('mine', FIRST_GOLD);
   game.useTool('altar', cellAt(10, 13));
-  game.useTool('turret', cellAt(12, 11));
-  game.useTool('well', cellAt(14, 13));
+  game.useTool('turret', game.state.guard);
+  game.useTool('well', cellAt(13, 15));
   game.useTool('vault', cellAt(15, 13));
   return game;
 }
 
 export function prepareCampaignWave(game: Simulation) {
-  const artillery = [[12, 10], [12, 12], [11, 11], [13, 11], [11, 12], [13, 12], [14, 12], [10, 11]];
+  const artillery = new Set([...game.route.slice(-6, -1), ...[[12, 10], [12, 12], [11, 11], [13, 11], [11, 12], [13, 12], [14, 12], [10, 11]]
+    .map(([x, z]) => cellAt(x, z))]);
   const preference: Boon[] = ['forge', 'pack', 'current', 'ritual', 'gold', 'bulwark'];
   const offer = game.boonChoices;
   if (offer.length) game.chooseBoon(preference.find(boon => offer.includes(boon)) ?? offer[0]);
@@ -28,9 +29,9 @@ export function prepareCampaignWave(game: Simulation) {
   if (game.state.wave > 0) game.useTool('vault', cellAt(15, 14));
   if (game.state.wave > 2) game.useTool('altar', cellAt(10, 14));
   if (game.state.wave > 4) game.useTool('altar', cellAt(10, 15));
-  for (const [x, z] of artillery) game.useTool('turret', cellAt(x, z));
-  for (const [x, z] of [[3, 5], [7, 6], [8, 9], [10, 10]]) game.useTool('flame', cellAt(x, z));
-  for (const [x, z] of artillery) game.upgrade(cellAt(x, z));
+  for (const cell of artillery) game.useTool('turret', cell);
+  for (const index of [5, 9, game.route.length - 10, game.route.length - 7]) game.useTool('flame', game.route[index]);
+  for (const cell of artillery) game.upgrade(cell);
   for (const ally of ['golem', 'imp', 'skeleton', 'goblin'] as const) game.summon(ally);
 }
 

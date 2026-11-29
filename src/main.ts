@@ -574,7 +574,8 @@ function frame(now: number) {
         }
       }
       const check = hover === null ? undefined : game.checkTool(view.tool, hover);
-      ui.toolFeedback(check);
+      const distanceSaved = hover !== null && view.tool === 'mine' && check?.ok ? game.miningRouteGain(hover) : 0;
+      ui.toolFeedback(check, distanceSaved);
       scene.mark(view.selected, hover, view.tool, check?.ok === true);
     }
     scene.draw(elapsed, paused && !!game);
